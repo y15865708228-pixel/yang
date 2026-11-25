@@ -103,7 +103,9 @@ export class ReviewModal extends Modal {
         btn.createDiv({ cls: "rating-hint", text: formatInterval(days) });
       }
       btn.addEventListener("click", async () => {
-        await applyReview(this.plugin, card.cardId, card.filePath, r.value);
+        const filePath = card.file.path;
+        const cardId = filePath + card.cardId.slice(card.filePath.length);
+        await applyReview(this.plugin, cardId, filePath, r.value);
         this.currentIdx++;
         this.showCard();
       });

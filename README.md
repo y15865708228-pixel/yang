@@ -32,7 +32,7 @@ Pensea 解决的核心问题就一个：**打开就知道做什么，做完就�
 
 ### 知识不再写了就忘
 
-SM-2 间隔重复算法自动排复习。写过的东西会按时回来找你，直到真正记住。
+SM-2 间隔重复算法自动排复习。启用插件时，在 Obsidian 中改名或移动笔记、移动或重命名所在文件夹，整篇笔记和每张闪卡都沿用原来的复习进度与下次复习日期。
 
 ### Inbox 不用自己整理
 
@@ -152,13 +152,13 @@ Pensea: 初始化 Vault 结构
 
 **有新想法时：**
 
-- 方式 1：看板顶部输入框，直接输入，回车创建灵感
-- 方式 2：在任意笔记中选中文字 → 右键 → "转为灵感"
+- 在看板顶部输入灵感，按回车创建。看板自动刷新时可以接着写，同名创建失败时也可以直接修改原稿再试。
+- 在任意笔记中选中文字，右键选择「转为灵感」。
 
 **灵感孵化完成后：**
 
 - 点灵感右侧的箭头按钮流转到下一阶段
-- ✅ 准备好的灵感可以点"立项"直接创建项目
+- 点击「立项」后，项目会建在设置的项目目录里。看板和周报分别统计「已立项」和「已放弃」。旧版记录了立项去向的灵感也会归入「已立项」。
 
 **需要整理笔记时：**
 
@@ -274,11 +274,13 @@ The sidebar kanban shows everything that needs attention: ideas to process, flas
 
 ### Ideas don't rot in drafts
 
-Every idea has a clear lifecycle: 🫧 Hatch → 🔥 Incubate → ✅ Ready → Project. Stale ideas turn red. Right-click any text to create a spark card instantly.
+Type an idea in the board and press Enter to save it. Your draft stays in the field during automatic refreshes and if a spark with the same name already exists. You can also select text in any note and create a spark from the context menu.
+
+Promoting a ready spark creates a note in your configured projects folder. The board and weekly report count promoted and abandoned sparks separately. Sparks with a promotion destination recorded by an older version also count as promoted.
 
 ### Knowledge sticks
 
-SM-2 spaced repetition brings notes back at the right time, until you truly remember them.
+SM-2 schedules your reviews. With Pensea enabled, renaming or moving a note or its folder in Obsidian preserves the review history and next review date for the whole-note card and for individual flashcards.
 
 ### Inbox sorts itself
 

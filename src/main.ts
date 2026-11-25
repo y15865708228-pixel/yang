@@ -6,7 +6,7 @@ import { scaffoldVault } from "./init/scaffolder";
 import { createProvider } from "./llm/provider";
 import type { LLMProvider } from "./llm/provider";
 import { SPARKS_VIEW_TYPE, SparksView } from "./sparks/SparksView";
-import { getSRSData, buildReviewQueue } from "./srs/review-scheduler";
+import { getSRSData, buildReviewQueue, createReviewRenameHandler } from "./srs/review-scheduler";
 import { ReviewModal } from "./srs/review-modal";
 import { PENSEA_ICON_SMALL } from "./utils/plugin-icon";
 import { processInbox } from "./wiki/ingest";
@@ -338,6 +338,14 @@ export default class ParaWavesPlugin extends Plugin {
       if (this.llmProvider && isWikiFile(file.path, this.settings.wikiPath)) debouncedEmbedding();
     }));
 
+    const moveReviewHistory = createReviewRenameHandler(this);
+    this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
+      const newPath = file.path;
+      void moveReviewHistory(file, oldPath).catch(error => {
+        new Notice(`复习进度迁移失败（${oldPath} → ${newPath}）：${error instanceof Error ? error.message : error}`);
+      });
+    }));
+
     // 点击日记中的前一天/后一天链接时，自动用模板填充空白的日记
     this.registerEvent(this.app.vault.on("create", async (file) => {
       if (!(file instanceof TFile) || file.extension !== "md") return;
@@ -406,11 +414,21 @@ export default class ParaWavesPlugin extends Plugin {
     }
   }
 
-  updatePluginData(update: (data: Record<string, unknown>) => void): Promise<void> {
+  async readPluginData(): Promise<Record<string, unknown> | null> {
+    let pending: Promise<void>;
+    let data: Record<string, unknown> | null;
+    do {
+      pending = this.dataWrite;
+      await pending;
+      data = await this.loadData();
+    } while (pending !== this.dataWrite);
+    return data;
+  }
+
+  updatePluginData(update: (data: Record<string, unknown>) => void | false): Promise<void> {
     const write = this.dataWrite.then(async () => {
       const data = (await this.loadData()) ?? {};
-      update(data);
-      await this.saveData(data);
+      if (update(data) !== false) await this.saveData(data);
     });
     // 调用方收到本次错误，后续写入仍可继续。
     this.dataWrite = write.catch(() => {});
@@ -419,7 +437,7 @@ export default class ParaWavesPlugin extends Plugin {
 
   async saveSettings(changes?: Partial<ParaWavesSettings>) {
     if (!changes) this.initLLM();
-    await this.updatePluginData(data => Object.assign(data, changes ?? this.settings));
+    await this.updatePluginData(data => { Object.assign(data, changes ?? this.settings); });
     if (changes) {
       Object.assign(this.settings, changes);
       if (changes.llm) this.initLLM();

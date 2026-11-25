@@ -1,4 +1,5 @@
-import { App, TFile } from "obsidian";
+import { TFile, TFolder } from "obsidian";
+import type { App, TAbstractFile } from "obsidian";
 import type { ParaWavesSettings, ReviewData, ReviewCard, PenseaPlugin } from "../types";
 import { sm2, isDue } from "./sm2";
 
@@ -93,7 +94,69 @@ function scanFlashcards(body: string): FlashcardPair[] {
 // ─── 复习数据持久化 ───
 
 export function getSRSData(plugin: PenseaPlugin): Promise<Record<string, ReviewData>> {
-  return plugin.loadData().then((d) => (d?.[SRS_DATA_KEY] as Record<string, ReviewData>) ?? {});
+  return plugin.readPluginData().then((d) => (d?.[SRS_DATA_KEY] as Record<string, ReviewData>) ?? {});
+}
+
+interface ReviewMove { file: TFile; from: string; to: string; }
+
+export function createReviewRenameHandler(plugin: PenseaPlugin) {
+  const lastMove = new WeakMap<TFile, ReviewMove>();
+  return async (entry: TAbstractFile, oldPath: string) => {
+    const moves = new Map<string, ReviewMove>();
+    function collect(item: TAbstractFile, from: string, to: string) {
+      if (item instanceof TFolder) {
+        // During the folder notification, child.path may still point to the old location.
+        for (const child of item.children) collect(child, from + "/" + child.name, to + "/" + child.name);
+      } else if (item instanceof TFile) {
+        const previous = lastMove.get(item);
+        if (previous?.from === from && previous.to === to) return;
+        const move = { file: item, from, to };
+        lastMove.set(item, move);
+        moves.set(from, move);
+      }
+    }
+    if (entry.path === oldPath) return;
+    collect(entry, oldPath, entry.path);
+    if (!moves.size) return;
+    try {
+      await moveReviewHistory(plugin, moves);
+    } catch (error) {
+      for (const move of moves.values()) {
+        if (lastMove.get(move.file) === move) lastMove.delete(move.file);
+      }
+      throw error;
+    }
+  };
+}
+
+function moveReviewHistory(plugin: PenseaPlugin, moves: Map<string, ReviewMove>): Promise<void> {
+  const destinations = new Set(Array.from(moves.values(), move => move.to));
+  return plugin.updatePluginData(data => {
+    const reviews = data[SRS_DATA_KEY] as Record<string, ReviewData> | undefined;
+    if (!reviews) return false;
+    const moved: Record<string, ReviewData> = {};
+    let changed = false;
+    for (const [id, review] of Object.entries(reviews)) {
+      const filePath = review?.filePath;
+      if (typeof filePath !== "string") continue;
+      if (id !== filePath && !id.startsWith(filePath + "#")) continue;
+      const move = moves.get(filePath);
+      if (move) {
+        // The full path is the boundary: note and directory names can contain '#'.
+        moved[move.to + id.slice(filePath.length)] = { ...review, filePath: move.to };
+      } else if (destinations.has(filePath)) {
+        // Even destination-only cards belong to the former occupant of this path.
+        const conflicts = (data.srsRenameConflicts ??= []) as { cardId: string; review: ReviewData }[];
+        conflicts.push({ cardId: id, review });
+      } else {
+        continue;
+      }
+      delete reviews[id];
+      changed = true;
+    }
+    if (!changed) return false;
+    Object.assign(reviews, moved);
+  });
 }
 
 // ─── 构建复习队列 ───
@@ -104,11 +167,11 @@ export async function buildReviewQueue(
   srsData: Record<string, ReviewData>
 ): Promise<ReviewCard[]> {
   const queue: ReviewCard[] = [];
-  const mdFiles = app.vault.getMarkdownFiles();
-
-  for (const file of mdFiles) {
-    if (file.path.startsWith(settings.templatesPath)) continue;
-    if (file.path.startsWith(".obsidian")) continue;
+  // Keep paths aligned with this SRS snapshot if a file moves during the asynchronous scan.
+  const files = app.vault.getMarkdownFiles().map(file => ({ file, filePath: file.path }));
+  for (const { file, filePath } of files) {
+    if (filePath.startsWith(settings.templatesPath)) continue;
+    if (filePath.startsWith(".obsidian")) continue;
 
     const cache = app.metadataCache.getFileCache(file);
     const fm = cache?.frontmatter;
@@ -124,11 +187,11 @@ export async function buildReviewQueue(
     if (flashcards.length > 0) {
       // 按行建卡
       for (const fc of flashcards) {
-        const cardId = `${file.path}#${cardHash(fc.front)}`;
+        const cardId = `${filePath}#${cardHash(fc.front)}`;
         let review = srsData[cardId];
         if (!review) {
           review = {
-            filePath: file.path,
+            filePath,
             easeFactor: settings.defaultEaseFactor,
             interval: settings.defaultInterval,
             repetitions: 0,
@@ -139,7 +202,8 @@ export async function buildReviewQueue(
         if (isDue(review)) {
           queue.push({
             cardId,
-            filePath: file.path,
+            file,
+            filePath,
             title: file.basename,
             stage: fm.stage,
             cardType: "flashcard",
@@ -151,10 +215,10 @@ export async function buildReviewQueue(
       }
     } else {
       // 无闪卡分隔符 — 按文件建卡（向后兼容）
-      let review = srsData[file.path];
+      let review = srsData[filePath];
       if (!review) {
         review = {
-          filePath: file.path,
+          filePath,
           easeFactor: settings.defaultEaseFactor,
           interval: settings.defaultInterval,
           repetitions: 0,
@@ -165,8 +229,9 @@ export async function buildReviewQueue(
       if (isDue(review)) {
         const firstSection = body.split("\n## ")[0];
         queue.push({
-          cardId: file.path,
-          filePath: file.path,
+          cardId: filePath,
+          file,
+          filePath,
           title: file.basename,
           stage: fm.stage,
           cardType: "file",

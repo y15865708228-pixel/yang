@@ -38,6 +38,7 @@ export async function collectWeeklyStats(
     "🫧待孵化": 0,
     "🔥孵化中": 0,
     "✅准备好": 0,
+    "📋已立项": 0,
     "❌已放弃": 0,
   };
   for (const s of sparks) {

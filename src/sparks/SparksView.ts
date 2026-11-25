@@ -1,6 +1,6 @@
 import { ItemView, WorkspaceLeaf, Menu, Notice, TFile, normalizePath, MarkdownView } from "obsidian";
 import type { Spark, SparkStatus, ParaWavesSettings, PenseaPlugin } from "../types";
-import { scanSparks, isStale, updateSparkStatus } from "./spark-engine";
+import { scanSparks, isStale, promoteSpark, updateSparkStatus } from "./spark-engine";
 import { processInbox } from "../wiki/ingest";
 import { lintWiki } from "../wiki/lint";
 import { isWikiFile } from "../wiki/wiki-path";
@@ -15,11 +15,12 @@ import { iconHTML } from "../utils/icons";
 
 export const SPARKS_VIEW_TYPE = "pensea-sparks";
 
-const STATUS_COLUMNS: { status: SparkStatus; icon: string; label: string }[] = [
-  { status: "🫧待孵化", icon: "🫧", label: "待孵化" },
-  { status: "🔥孵化中", icon: "🔥", label: "孵化中" },
-  { status: "✅准备好", icon: "✅", label: "准备好" },
-  { status: "❌已放弃", icon: "❌", label: "已放弃" },
+const STATUS_COLUMNS: { status: SparkStatus; icon: string; label: string; style: string; symbol: string }[] = [
+  { status: "🫧待孵化", icon: "🫧", label: "待孵化", style: "hatch", symbol: "pw-hatch" },
+  { status: "🔥孵化中", icon: "🔥", label: "孵化中", style: "incubate", symbol: "pw-fire" },
+  { status: "✅准备好", icon: "✅", label: "准备好", style: "ready", symbol: "pw-check" },
+  { status: "📋已立项", icon: "📋", label: "已立项", style: "promoted", symbol: "pw-project" },
+  { status: "❌已放弃", icon: "❌", label: "已放弃", style: "abandon", symbol: "pw-x" },
 ];
 
 
@@ -36,6 +37,7 @@ export class SparksView extends ItemView {
   private statusText = "";
   private statusType: StatusType = "running";
   private busy = false;
+  private boardLayout?: { summary: HTMLElement; list: HTMLElement; footer: HTMLElement };
 
   constructor(leaf: WorkspaceLeaf, plugin: PenseaPlugin) {
     super(leaf);
@@ -113,28 +115,37 @@ export class SparksView extends ItemView {
   // ─── 渲染 ───
 
   private render() {
-    const el = this.contentEl;
-    el.empty();
-    el.addClass("pw-dashboard");
+    if (!this.boardLayout || this.boardLayout.summary.parentElement !== this.contentEl) {
+      this.contentEl.addClass("pw-dashboard");
+      const summary = this.contentEl.createDiv({ cls: "pw-dashboard-region" });
+      const list = this.createSparksBoard(this.contentEl);
+      const footer = this.contentEl.createDiv({ cls: "pw-dashboard-region" });
+      this.boardLayout = { summary, list, footer };
+    }
+    const { summary, list, footer } = this.boardLayout;
+    // Keep the input attached so refreshes preserve the browser's cursor, undo and IME state.
+    summary.empty();
+    list.empty();
+    footer.empty();
 
     // 状态栏
-    this.statusEl = el.createDiv({ cls: "pw-status-bar" });
+    this.statusEl = summary.createDiv({ cls: "pw-status-bar" });
     this.applyStatus();
 
     // 新手引导
     if (!this.settings.onboardingCompleted) {
-      this.renderOnboarding(el);
+      this.renderOnboarding(summary);
     }
 
     // 统计卡片
-    const stats = el.createDiv({ cls: "pw-stats-row" });
+    const stats = summary.createDiv({ cls: "pw-stats-row" });
     this.stat(stats, "pw-inbox", this.inboxCount, "Inbox");
     this.stat(stats, "pw-spark", this.sparks.length, "Sparks");
     this.stat(stats, "pw-review", this.dueReviews, "待复习");
     this.stat(stats, "pw-wiki", this.wikiTotal, "Wiki");
 
     // 快捷操作
-    const actions = el.createDiv({ cls: "pw-quick-actions" });
+    const actions = summary.createDiv({ cls: "pw-quick-actions" });
     this.actionBtn(actions, "pw-ingest", "处理 Inbox", () => this.doIngest());
     this.actionBtn(actions, "pw-cards", "复习卡片", () => this.doReview());
     this.actionBtn(actions, "pw-health", "健康检查", () => this.doLint());
@@ -145,7 +156,7 @@ export class SparksView extends ItemView {
     // 过期提醒
     const staleSparks = this.sparks.filter((s) => isStale(s, this.settings) !== "none");
     if (staleSparks.length > 0) {
-      const alertSection = el.createDiv({ cls: "pw-stale-alert" });
+      const alertSection = summary.createDiv({ cls: "pw-stale-alert" });
       const alertHeader = alertSection.createDiv({ cls: "pw-stale-alert-header" });
       alertHeader.innerHTML = `${iconHTML("pw-health", 14)} ${staleSparks.length} 个灵感需要处理`;
       for (const spark of staleSparks) {
@@ -160,13 +171,13 @@ export class SparksView extends ItemView {
     }
 
     // ─── Sparks 看板 ───
-    this.renderSparksBoard(el);
+    this.renderSparkList(list);
 
     // ─── 今日概览（固定底部）───
-    this.renderDailyOverview(el);
+    this.renderDailyOverview(footer);
 
     // ─── 每日宣言 ───
-    this.renderMotivation(el);
+    this.renderMotivation(footer);
   }
 
   // ─── 新手引导 ───
@@ -349,7 +360,7 @@ export class SparksView extends ItemView {
 
   // ─── Sparks 看板（紧凑列表）───
 
-  private renderSparksBoard(parent: HTMLElement) {
+  private createSparksBoard(parent: HTMLElement): HTMLElement {
     const section = parent.createDiv({ cls: "pw-section" });
     const header = section.createDiv({ cls: "pw-section-header" });
     header.innerHTML = `${iconHTML("pw-spark", 14)} Sparks`;
@@ -361,49 +372,49 @@ export class SparksView extends ItemView {
       placeholder: "记一个灵感...",
       cls: "pw-sparks-input-field",
     });
+    let saving = false;
+    let editCount = 0;
+    input.addEventListener("input", () => { editCount++; });
     input.addEventListener("keydown", async (e) => {
-      if (e.key === "Enter") {
-        const text = input.value.trim();
-        if (!text) return;
-        input.value = "";
-        await this.createSpark(text);
+      if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      const text = input.value.trim();
+      if (!text || saving) return;
+      const submittedEdit = editCount;
+      saving = true;
+      try {
+        if (!await this.createSpark(text)) return;
+      } catch (error) {
+        new Notice(`创建灵感失败：${error instanceof Error ? error.message : String(error)}`);
+        return;
+      } finally {
+        saving = false;
+      }
+      if (submittedEdit === editCount) input.value = "";
+      try {
+        await this.refresh();
+      } catch {
+        new Notice("灵感已保存，请重新打开看板以刷新。");
       }
     });
 
     const hint = section.createDiv({ cls: "pw-sparks-hint" });
     hint.textContent = "回车创建 · 点击名称打开 · 点 → 流转 · 右键全部选项";
 
-    const list = section.createDiv({ cls: "pw-sparks-list" });
+    return section.createDiv({ cls: "pw-sparks-list" });
+  }
 
+  private renderSparkList(list: HTMLElement) {
     for (const col of STATUS_COLUMNS) {
       const colSparks = this.sparks.filter((s) => s.status === col.status);
       if (colSparks.length === 0) continue;
 
       // 分组标签
-      const statusGroupCls: Record<string, string> = {
-        "🫧待孵化": "pw-group-hatch",
-        "🔥孵化中": "pw-group-incubate",
-        "✅准备好": "pw-group-ready",
-        "❌已放弃": "pw-group-abandon",
-      };
-      const statusIcons: Record<string, string> = {
-        "🫧待孵化": "pw-hatch",
-        "🔥孵化中": "pw-fire",
-        "✅准备好": "pw-check",
-        "❌已放弃": "pw-x",
-      };
-      const statusRowCls: Record<string, string> = {
-        "🫧待孵化": "pw-row-hatch",
-        "🔥孵化中": "pw-row-incubate",
-        "✅准备好": "pw-row-ready",
-        "❌已放弃": "pw-row-abandon",
-      };
-
-      const groupLabel = list.createDiv({ cls: `pw-sparks-group ${statusGroupCls[col.status] || ""}` });
-      groupLabel.innerHTML = `${iconHTML(statusIcons[col.status] || "pw-spark", 12)} ${col.label} ${colSparks.length}`;
+      const groupLabel = list.createDiv({ cls: `pw-sparks-group pw-group-${col.style}` });
+      groupLabel.innerHTML = `${iconHTML(col.symbol, 12)} ${col.label} ${colSparks.length}`;
 
       for (const spark of colSparks) {
-        const row = list.createDiv({ cls: `pw-sparks-row ${statusRowCls[spark.status] || ""}` });
+        const row = list.createDiv({ cls: `pw-sparks-row pw-row-${col.style}` });
         const stale = isStale(spark, this.settings);
         if (stale === "hatch") row.addClass("stale-hatch");
         if (stale === "incubate") row.addClass("stale-incubate");
@@ -421,9 +432,7 @@ export class SparksView extends ItemView {
         });
 
         // 流转按钮
-        const statusIdx = STATUS_COLUMNS.findIndex((c) => c.status === spark.status);
-
-        if (statusIdx === 0) {
+        if (spark.status === "🫧待孵化") {
           // 🫧 → 🔥
           const btn = row.createSpan({ cls: "pw-sparks-next" });
           btn.innerHTML = `${iconHTML("pw-fire", 12)} ${iconHTML("pw-arrow-right", 10)}`;
@@ -432,7 +441,7 @@ export class SparksView extends ItemView {
             await updateSparkStatus(this.app, spark.filePath, "🔥孵化中");
             await this.refresh();
           });
-        } else if (statusIdx === 1) {
+        } else if (spark.status === "🔥孵化中") {
           // 🔥 → ✅
           const btn = row.createSpan({ cls: "pw-sparks-next" });
           btn.innerHTML = `${iconHTML("pw-check", 12)} ${iconHTML("pw-arrow-right", 10)}`;
@@ -441,7 +450,7 @@ export class SparksView extends ItemView {
             await updateSparkStatus(this.app, spark.filePath, "✅准备好");
             await this.refresh();
           });
-        } else if (statusIdx === 2) {
+        } else if (spark.status === "✅准备好") {
           // ✅ → 创建项目
           const btn = row.createSpan({ cls: "pw-sparks-next" });
           btn.innerHTML = `${iconHTML("pw-project", 12)} 立项`;
@@ -451,17 +460,17 @@ export class SparksView extends ItemView {
             await this.refresh();
           });
         }
-        // ❌已放弃 不显示流转按钮
 
         // 右键菜单（桌面）和长按菜单（移动端）
         const showStatusMenu = (e: MouseEvent | TouchEvent) => {
           const menu = new Menu();
           for (const t of STATUS_COLUMNS) {
-            if (t.status !== spark.status) {
+            const status = t.status;
+            if (status !== "📋已立项" && status !== spark.status) {
               menu.addItem((item) => {
                 item.setTitle(`${t.icon} → ${t.label}`);
                 item.onClick(async () => {
-                  await updateSparkStatus(this.app, spark.filePath, t.status);
+                  await updateSparkStatus(this.app, spark.filePath, status);
                   await this.refresh();
                 });
               });
@@ -638,80 +647,29 @@ export class SparksView extends ItemView {
   // ─── 灵感升级为项目 ───
 
   private async promoteSparkToProject(spark: Spark) {
-    const title = (spark.title || spark.filePath.split("/").pop() || "新项目").replace(/[/\\?%*:|"<>]/g, "-");
-    const projectPath = normalizePath(`${this.settings.projectsPath}/${title}.md`);
-    const today = new Date().toISOString().slice(0, 10);
-
-    if (this.app.vault.getAbstractFileByPath(projectPath)) {
-      new Notice("同名项目已存在");
+    let project: TFile | undefined;
+    try {
+      project = await promoteSpark(this.app, this.settings, spark);
+    } catch (error) {
+      new Notice(`立项失败：${error instanceof Error ? error.message : String(error)}`);
       return;
     }
-
-    // 创建项目文件
-    const content = [
-      "---",
-      "type: 项目计划",
-      "stage: 规划",
-      `area: "${spark.area}"`,
-      "status: 进行中",
-      `date_start: ${today}`,
-      "date_end:",
-      "tags:",
-      "  - 项目",
-      `created: ${today}`,
-      "---",
-      "",
-      `> [!target] 目标`,
-      `> 由灵感「${spark.title}」孵化而来`,
-      "",
-      "***",
-      "",
-      "**成功标准**",
-      "- [ ] ",
-      "",
-      "***",
-      "",
-      "**关键节点**",
-      "- [ ] ",
-      "",
-      "***",
-      "",
-      "**下一步**",
-      "- [ ] ",
-      "",
-    ].join("\n");
-
-    await this.app.vault.create(projectPath, content);
-
-    // 把灵感状态改为已放弃（已转化为项目）
-    await updateSparkStatus(this.app, spark.filePath, "❌已放弃");
-
-    // 更新灵感的 frontmatter，记录去向
-    const sparkFile = this.app.vault.getAbstractFileByPath(spark.filePath);
-    if (sparkFile && sparkFile instanceof TFile) {
-      await this.app.fileManager.processFrontMatter(sparkFile, (fm) => {
-        fm.promoted_to = `1-Projects/${title}`;
-        fm.spark_status = "❌已放弃";
-      });
+    if (project) {
+      new Notice(`📋 项目已创建：${project.basename}`);
+      await this.app.workspace.getLeaf(false).openFile(project);
     }
-
-    // 打开项目文件
-    const file = this.app.vault.getAbstractFileByPath(projectPath);
-    if (file) await this.app.workspace.getLeaf(false).openFile(file as any);
-
-    new Notice(`📋 项目已创建：${title}`);
   }
 
   // ─── 快速创建灵感 ───
 
-  private async createSpark(text: string) {
+  private async createSpark(text: string): Promise<boolean> {
     const title = text.replace(/[/\\?%*:|"<>]/g, "-").substring(0, 50);
     const path = normalizePath(`${this.settings.sparksPath}/${title}.md`);
     const today = new Date().toISOString().slice(0, 10);
 
     if (this.app.vault.getAbstractFileByPath(path)) {
       new Notice("同名灵感已存在");
-      return;
+      return false;
     }
 
     const content = [
@@ -719,7 +677,7 @@ export class SparksView extends ItemView {
       "type: 灵感卡片",
       "stage: 待孵化",
       "spark_status: 🫧待孵化",
-      `title: "${text}"`,
+      `title: ${JSON.stringify(text)}`,
       'source: "看板快记"',
       'area: ""',
       'project: ""',
@@ -734,8 +692,8 @@ export class SparksView extends ItemView {
     ].join("\n");
 
     await this.app.vault.create(path, content);
-    await this.refresh();
     new Notice(`🫧 灵感已创建：${title}`);
+    return true;
   }
 
   // ─── UI 辅助 ───

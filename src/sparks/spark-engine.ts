@@ -1,10 +1,20 @@
-import { App, TFile, TFolder, normalizePath } from "obsidian";
+import { App, TFile, TFolder, normalizePath, parseYaml } from "obsidian";
 import type { ParaWavesSettings, Spark, SparkStatus } from "../types";
 
-const SPARK_STATUSES: SparkStatus[] = ["🫧待孵化", "🔥孵化中", "✅准备好", "❌已放弃"];
+const SPARK_STATUSES: SparkStatus[] = ["🫧待孵化", "🔥孵化中", "✅准备好", "📋已立项", "❌已放弃"];
 
 export function isSparkStatus(val: string): val is SparkStatus {
   return SPARK_STATUSES.includes(val as SparkStatus);
+}
+
+function sparkStatus(fm: Record<string, unknown>): SparkStatus | undefined {
+  const value = fm.spark_status;
+  if (typeof value !== "string" || !isSparkStatus(value)) return;
+  // 0.1.4 recorded a project destination but wrote the abandoned status on promotion.
+  if (value === "❌已放弃" && typeof fm.promoted_to === "string" && fm.promoted_to.trim() && !fm.spark_abandoned_on) {
+    return "📋已立项";
+  }
+  return value;
 }
 
 // 扫描 vault 中所有灵感卡片
@@ -16,19 +26,22 @@ export async function scanSparks(app: App, settings: ParaWavesSettings): Promise
   const files = recursivelyGetMarkdownFiles(folder);
 
   for (const file of files) {
-    // 优先用 metadataCache，fallback 到手动解析
     let fm: Record<string, any> | null = null;
     const cache = app.metadataCache.getFileCache(file);
-    if (cache?.frontmatter) {
+    if (cache?.frontmatter?.spark_status) {
       fm = cache.frontmatter;
     } else {
       // Fallback: 直接读文件解析 frontmatter
-      fm = await parseFrontMatter(app, file);
+      try {
+        fm = await readFrontMatter(app, file, true);
+      } catch {
+        continue;
+      }
     }
     if (!fm || !fm.spark_status) continue;
 
-    const status = String(fm.spark_status);
-    if (!isSparkStatus(status)) continue;
+    const status = sparkStatus(fm);
+    if (!status) continue;
 
     const created = fm.created ?? new Date(file.stat.ctime).toISOString().slice(0, 10);
     const updated = fm.updated ?? created;
@@ -65,7 +78,7 @@ export function isStale(spark: Spark, settings: ParaWavesSettings): "none" | "ha
 export async function updateSparkStatus(
   app: App,
   filePath: string,
-  newStatus: SparkStatus
+  newStatus: Exclude<SparkStatus, "📋已立项">
 ): Promise<void> {
   const file = app.vault.getAbstractFileByPath(normalizePath(filePath));
   if (!file || !(file instanceof TFile)) return;
@@ -73,7 +86,78 @@ export async function updateSparkStatus(
   await app.fileManager.processFrontMatter(file, (fm) => {
     fm.spark_status = newStatus;
     fm.updated = new Date().toISOString().slice(0, 10);
+    if (newStatus === "❌已放弃") fm.spark_abandoned_on = fm.updated;
   });
+}
+
+export async function promoteSpark(app: App, settings: ParaWavesSettings, spark: Spark): Promise<TFile | undefined> {
+  const source = app.vault.getAbstractFileByPath(spark.filePath);
+  if (!(source instanceof TFile)) throw new Error("找不到原灵感卡片");
+  if (sparkStatus(await readFrontMatter(app, source)) !== "✅准备好") return;
+
+  const title = (spark.title || source.basename).replace(/[/\\?%*:|"<>]/g, "-");
+  const projectPath = normalizePath(`${settings.projectsPath}/${title}.md`);
+  const today = new Date().toISOString().slice(0, 10);
+  let project = app.vault.getAbstractFileByPath(projectPath);
+  if (!project) {
+    const content = [
+      "---",
+      "type: 项目计划",
+      "stage: 规划",
+      `area: ${JSON.stringify(spark.area)}`,
+      `pensea_spark: ${JSON.stringify(spark.filePath)}`,
+      "status: 进行中",
+      `date_start: ${today}`,
+      "date_end:",
+      "tags:",
+      "  - 项目",
+      `created: ${today}`,
+      "---",
+      "",
+      `> [!target] 目标`,
+      `> 由灵感「${spark.title}」孵化而来`,
+      "",
+      "***",
+      "",
+      "**成功标准**",
+      "- [ ] ",
+      "",
+      "***",
+      "",
+      "**关键节点**",
+      "- [ ] ",
+      "",
+      "***",
+      "",
+      "**下一步**",
+      "- [ ] ",
+      "",
+    ].join("\n");
+    try {
+      project = await app.vault.create(projectPath, content);
+    } catch (error) {
+      project = app.vault.getAbstractFileByPath(projectPath);
+      if (!project) throw error;
+    }
+  }
+  // A retry can finish a partially saved promotion without overwriting either note.
+  if (!(project instanceof TFile) || (await readFrontMatter(app, project)).pensea_spark !== spark.filePath) {
+    throw new Error("同名项目已存在");
+  }
+
+  const destination = project.path.slice(0, -3);
+  await app.fileManager.processFrontMatter(source, fm => {
+    if (app.vault.getAbstractFileByPath(projectPath) !== project) {
+      throw new Error("项目文件已移动或删除，请检查项目位置");
+    }
+    const status = sparkStatus(fm);
+    if (status === "📋已立项" && fm.promoted_to === destination) return;
+    if (status !== "✅准备好") throw new Error("灵感状态已更改，请检查已创建的项目");
+    fm.spark_status = "📋已立项";
+    fm.promoted_to = destination;
+    fm.updated = today;
+  });
+  return project;
 }
 
 function recursivelyGetMarkdownFiles(folder: TFolder): TFile[] {
@@ -98,29 +182,18 @@ function daysSince(dateStr: string): number {
   }
 }
 
-// 手动解析 frontmatter（metadataCache fallback）
-async function parseFrontMatter(app: App, file: TFile): Promise<Record<string, any> | null> {
+async function readFrontMatter(app: App, file: TFile, allowLegacyTitle = false): Promise<Record<string, any>> {
+  const content = await app.vault.read(file);
+  const match = content.match(/^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/);
+  if (!match) return {};
+  const yaml = match[1];
   try {
-    const content = await app.vault.cachedRead(file);
-    const match = content.match(/^---\n([\s\S]*?)\n---/);
-    if (!match) return null;
-
-    const yaml = match[1];
-    const fm: Record<string, any> = {};
-    for (const line of yaml.split("\n")) {
-      const idx = line.indexOf(":");
-      if (idx < 0) continue;
-      const key = line.slice(0, idx).trim();
-      let val: any = line.slice(idx + 1).trim();
-      // 去掉引号
-      if (val.startsWith('"') && val.endsWith('"')) val = val.slice(1, -1);
-      if (val === "true") val = true;
-      if (val === "false") val = false;
-      if (val !== "" && !isNaN(Number(val))) val = Number(val);
-      fm[key] = val;
-    }
-    return fm;
-  } catch {
-    return null;
+    return parseYaml(yaml) ?? {};
+  } catch (error) {
+    // 0.1.4 inserted the input directly between double quotes. Repair it only for display.
+    if (!allowLegacyTitle) throw error;
+    const readable = yaml.replace(/^title: "(.*)"[ \t]*\r?$/m, (_, title: string) => "title: " + JSON.stringify(title));
+    if (readable === yaml) throw error;
+    return parseYaml(readable) ?? {};
   }
 }

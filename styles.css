@@ -98,6 +98,10 @@
   min-width: 280px;
 }
 
+.pw-dashboard-region {
+  display: contents;
+}
+
 /* ─── Stats Row ─── */
 
 .pw-stats-row {
@@ -485,6 +489,17 @@
   opacity: 0.25;
 }
 
+.pw-sparks-group.pw-group-promoted {
+  color: var(--pw-blue);
+}
+.pw-sparks-group.pw-group-promoted::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: currentColor;
+  opacity: 0.25;
+}
+
 .pw-sparks-group.pw-group-abandon {
   color: var(--pw-text-faint);
 }
@@ -524,6 +539,7 @@
 .pw-sparks-row.pw-row-hatch { border-left-color: var(--pw-teal); }
 .pw-sparks-row.pw-row-incubate { border-left-color: var(--pw-orange); }
 .pw-sparks-row.pw-row-ready { border-left-color: var(--pw-green); }
+.pw-sparks-row.pw-row-promoted { border-left-color: var(--pw-blue); }
 .pw-sparks-row.pw-row-abandon { border-left-color: var(--pw-text-faint); }
 
 .pw-sparks-row.stale-hatch {

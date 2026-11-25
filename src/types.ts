@@ -6,7 +6,8 @@ export interface PenseaPlugin {
   settings: ParaWavesSettings;
   llmProvider: import("./llm/provider").LLMProvider | null;
   loadData(): Promise<Record<string, unknown> | null>;
-  updatePluginData(update: (data: Record<string, unknown>) => void): Promise<void>;
+  readPluginData(): Promise<Record<string, unknown> | null>;
+  updatePluginData(update: (data: Record<string, unknown>) => void | false): Promise<void>;
   saveSettings(changes?: Partial<ParaWavesSettings>): Promise<void>;
   generateDailyTemplate(ds: string): Promise<string>;
 }
@@ -33,7 +34,7 @@ export interface LLMConfig {
 
 // ─── Sparks ───
 
-export type SparkStatus = "🫧待孵化" | "🔥孵化中" | "✅准备好" | "❌已放弃";
+export type SparkStatus = "🫧待孵化" | "🔥孵化中" | "✅准备好" | "📋已立项" | "❌已放弃";
 
 export interface Spark {
   filePath: string;
@@ -61,6 +62,7 @@ export interface ReviewData {
 }
 
 export interface ReviewCard {
+  file: import("obsidian").TFile; // Tracks the current path while the review dialog is open.
   cardId: string;         // filePath for file-level, filePath#hash for flashcards
   filePath: string;
   title: string;
