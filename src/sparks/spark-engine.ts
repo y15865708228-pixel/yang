@@ -1,4 +1,7 @@
 import { App, TFile, TFolder, normalizePath, parseYaml } from "obsidian";
+import { addNoteLinks, hasNoteLink, noteProperties } from "../init/note-properties";
+import { ensureFolder, hasEditorConflict } from "../init/templates";
+import { createRelated, flowName, relatedAreas } from "./flow-notes";
 import type { ParaWavesSettings, Spark, SparkStatus } from "../types";
 
 const SPARK_STATUSES: SparkStatus[] = ["🫧待孵化", "🔥孵化中", "✅准备好", "📋已立项", "❌已放弃"];
@@ -9,7 +12,10 @@ export function isSparkStatus(val: string): val is SparkStatus {
 
 function sparkStatus(fm: Record<string, unknown>): SparkStatus | undefined {
   const value = fm.spark_status;
-  if (typeof value !== "string" || !isSparkStatus(value)) return;
+  if (typeof value !== "string" || !isSparkStatus(value)) {
+    if (fm.type !== "灵感卡片") return;
+    return SPARK_STATUSES.find(status => status === fm.stage || status.replace(/^[^\u4e00-\u9fff]+/u, "") === fm.stage);
+  }
   // 0.1.4 recorded a project destination but wrote the abandoned status on promotion.
   if (value === "❌已放弃" && typeof fm.promoted_to === "string" && fm.promoted_to.trim() && !fm.spark_abandoned_on) {
     return "📋已立项";
@@ -39,7 +45,7 @@ export async function scanSparks(app: App, settings: ParaWavesSettings): Promise
         continue;
       }
     }
-    if (!fm || !fm.spark_status) continue;
+    if (!fm) continue;
 
     const status = sparkStatus(fm);
     if (!status) continue;
@@ -54,11 +60,11 @@ export async function scanSparks(app: App, settings: ParaWavesSettings): Promise
 
     sparks.push({
       filePath: file.path,
-      title: fm.title ?? file.basename,
+      title: typeof fm.title === "string" ? fm.title : file.basename,
       status,
-      source: fm.source ?? "",
-      area: fm.area ?? "",
-      project: fm.project ?? "",
+      source: displayRelation(fm.source),
+      area: displayRelation(fm.area),
+      project: displayRelation(fm.project),
       created,
       updated,
       staleDays,
@@ -66,6 +72,11 @@ export async function scanSparks(app: App, settings: ParaWavesSettings): Promise
   }
 
   return sparks;
+}
+
+function displayRelation(value: unknown): string {
+  const strings = (Array.isArray(value) ? value : [value]).filter((entry): entry is string => typeof entry === "string");
+  return strings.map(raw => raw.replace(/^\[\[([^|\]]+)(?:\|([^\]]+))?\]\]$/, (_, path: string, alias: string) => alias || path.split("/").pop() || path)).join("、");
 }
 
 // 检测过期
@@ -99,69 +110,40 @@ export async function updateSparkStatus(
 export async function promoteSpark(app: App, settings: ParaWavesSettings, spark: Spark): Promise<TFile | undefined> {
   const source = app.vault.getAbstractFileByPath(spark.filePath);
   if (!(source instanceof TFile)) throw new Error("找不到原灵感卡片");
-  if (sparkStatus(await readFrontMatter(app, source)) !== "✅准备好") return;
+  const fields = await noteProperties(app, source);
+  if (sparkStatus(fields) !== "✅准备好") return;
+  const title = flowName(spark.title || source.basename);
+  const projectPath = normalizePath(settings.projectsPath + "/" + title + ".md");
+  const ownsProject = (properties: Record<string, unknown>, candidate: TFile) =>
+    (properties.type === "项目计划" && hasNoteLink(app, properties.source, candidate.path, source))
+    || hasNoteLink(app, properties.pensea_spark, candidate.path, source);
 
-  const title = (spark.title || source.basename).replace(/[/\\?%*:|"<>]/g, "-");
-  const projectPath = normalizePath(`${settings.projectsPath}/${title}.md`);
-  const today = localDate(new Date());
-  let project = app.vault.getAbstractFileByPath(projectPath);
-  if (!project) {
-    const content = [
-      "---",
-      "type: 项目计划",
-      "stage: 规划",
-      `area: ${JSON.stringify(spark.area)}`,
-      `pensea_spark: ${JSON.stringify(spark.filePath)}`,
-      "status: 进行中",
-      `date_start: ${today}`,
-      "date_end:",
-      "tags:",
-      "  - 项目",
-      `created: ${today}`,
-      "---",
-      "",
-      `> [!target] 目标`,
-      `> 由灵感「${spark.title}」孵化而来`,
-      "",
-      "***",
-      "",
-      "**成功标准**",
-      "- [ ] ",
-      "",
-      "***",
-      "",
-      "**关键节点**",
-      "- [ ] ",
-      "",
-      "***",
-      "",
-      "**下一步**",
-      "- [ ] ",
-      "",
-    ].join("\n");
-    try {
-      project = await app.vault.create(projectPath, content);
-    } catch (error) {
-      project = app.vault.getAbstractFileByPath(projectPath);
-      if (!project) throw error;
-    }
-  }
-  // A retry can finish a partially saved promotion without overwriting either note.
-  if (!(project instanceof TFile) || (await readFrontMatter(app, project)).pensea_spark !== spark.filePath) {
-    throw new Error("同名项目已存在");
-  }
+  // A completed first write can survive an interrupted promotion and even be moved.
+  const templatesRoot = normalizePath(settings.templatesPath) + "/";
+  const linkedProjects = app.vault.getMarkdownFiles().filter(candidate => {
+    if (candidate.path.startsWith(templatesRoot)) return false;
+    const fm = app.metadataCache.getFileCache(candidate)?.frontmatter;
+    return fm && ownsProject(fm, candidate);
+  });
+  if (linkedProjects.length > 1) throw new Error("此灵感已有多份关联项目，请先核对");
+  const previous = linkedProjects[0];
+  await ensureFolder(app, settings.projectsPath);
+  const project = previous && ownsProject(await noteProperties(app, previous), previous) ? previous
+    : await createRelated(app, settings, "项目计划", projectPath, {
+      title, source, areas: relatedAreas(app, fields.area, source),
+    }, ownsProject);
 
-  const destination = project.path.slice(0, -3);
+  if (app.vault.getAbstractFileByPath(source.path) !== source || hasEditorConflict(app, source, await app.vault.read(source))) {
+    throw new Error("灵感已移动、删除或有未保存的编辑，请保存后重试");
+  }
   await app.fileManager.processFrontMatter(source, fm => {
-    if (app.vault.getAbstractFileByPath(projectPath) !== project) {
-      throw new Error("项目文件已移动或删除，请检查项目位置");
-    }
+    if (app.vault.getAbstractFileByPath(project.path) !== project) throw new Error("项目位置已变更，请重试");
     const status = sparkStatus(fm);
-    if (status === "📋已立项" && fm.promoted_to === destination) return;
+    if (status === "📋已立项" && hasNoteLink(app, fm.project, source.path, project)) return;
     if (status !== "✅准备好") throw new Error("灵感状态已更改，请检查已创建的项目");
+    addNoteLinks(app, fm, "project", source.path, [project]);
     fm.spark_status = "📋已立项";
-    fm.promoted_to = destination;
-    fm.updated = today;
+    fm.updated = localDate(new Date());
   });
   return project;
 }

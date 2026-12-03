@@ -45,7 +45,7 @@ export class ReviewModal extends Modal {
     contentEl.createEl("h3", { text: card.title });
     const stageEl = contentEl.createEl("span", {
       cls: "pw-review-stage",
-      text: `阶段: ${card.stage}`,
+      text: `复习方式 · ${card.stage}`,
     });
     stageEl.style.cssText = "color:var(--text-muted);font-size:0.85em;margin-bottom:16px;display:block;";
 

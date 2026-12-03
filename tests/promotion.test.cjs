@@ -15,41 +15,34 @@ class TFile {
 }
 class TFolder { children = []; }
 
-// The fixtures use only flat scalar properties. Obsidian supplies the YAML parser at runtime.
-function parseYaml(text) {
-  const fields = {};
-  for (const line of text.split(/\r?\n/)) {
-    const match = /^([\w_]+): *(.*)$/.exec(line);
-    if (!match) continue;
-    const [, key, value] = match;
-    fields[key] = value.startsWith('"') ? JSON.parse(value) : value;
-  }
-  return fields;
-}
+const { parseYaml, stringifyYaml } = require("./mock-flow-yaml.cjs");
 function fieldsOf(file) { return parseYaml(file.content.split(/^---\r?$/m)[1] || ""); }
 function note(fields) {
   return ["---", ...Object.entries(fields).map(([k, v]) => k + ": " + JSON.stringify(v)), "---", "handwritten"].join("\r\n");
 }
 
 const { outputFiles } = buildSync({
+  loader: { ".md": "text" },
   stdin: {
     resolveDir: path.join(__dirname, ".."),
-    contents: 'export * from "./src/sparks/spark-engine"; export { collectWeeklyStats } from "./src/weekly/weekly-report";',
+    contents: 'export * from "./src/sparks/spark-engine"; export * from "./src/sparks/flow-notes"; export * from "./src/init/note-properties"; export { collectWeeklyStats } from "./src/weekly/weekly-report";',
   },
   write: false, bundle: true, format: "cjs", platform: "node", external: ["obsidian"],
 });
 const entry = { exports: {} };
 compileFunction(outputFiles[0].text, ["module", "exports", "require"])(
-  entry, entry.exports, () => ({ TFile, TFolder, parseYaml, normalizePath: path.posix.normalize }),
+  entry, entry.exports, () => ({ TFile, TFolder, Modal: class {}, Notice: class {}, parseYaml, stringifyYaml, moment: require("moment"), normalizePath: path.posix.normalize }),
 );
-const { promoteSpark, scanSparks, updateSparkStatus, collectWeeklyStats } = entry.exports;
+const { captureNote, createProjectRecord, projectStatus, promoteSpark, scanSparks, updateSparkStatus, collectWeeklyStats } = entry.exports;
 
-const settings = { sparksPath: "Sparks", projectsPath: "Work/Projects", dailyPath: "Daily", inboxPath: "Inbox", wikiPath: "Wiki" };
+const settings = { templatesPath: "My/Templates", sparksPath: "Sparks", projectsPath: "Work/Projects", dailyPath: "Daily", inboxPath: "Inbox", wikiPath: "Wiki" };
 function openVault() {
   const files = new Map();
   const sparks = new TFolder();
   files.set("Sparks", sparks);
+  files.set("My/Templates/项目计划.md", new TFile("My/Templates/项目计划.md", "---\ntype: 项目计划\ntags: [项目]\n---\n\n## 自定验收要求\n项目写一次。\n"));
   const vault = {
+    async createFolder(key) { if (files.has(key)) throw Error("occupied"); files.set(key, new TFolder()); },
     getAbstractFileByPath: key => files.get(key) ?? null,
     getMarkdownFiles: () => [...files.values()].filter(f => f instanceof TFile),
     read: async file => file.content,
@@ -143,13 +136,14 @@ test("promoting records the configured project once, even on simultaneous or sta
   await Promise.all([promoteSpark(app, settings, card), promoteSpark(app, settings, card)]);
   const project = app.vault.getAbstractFileByPath("Work/Projects/Plan.md");
   assert.ok(project);
-  assert.equal(fieldsOf(project).area, 'Work "A"');
-  assert.equal(fieldsOf(project).pensea_spark, source.path);
+  assert.equal(fieldsOf(project).area, undefined); // Legacy free text is not an invented area link.
+  assert.deepEqual(fieldsOf(project).source, ["[[Sparks/Plan]]"]);
+  assert.match(project.content, /自定验收要求/);
   assert.equal(fieldsOf(source).spark_status, "📋已立项");
-  assert.equal(fieldsOf(source).promoted_to, "Work/Projects/Plan");
+  assert.deepEqual(fieldsOf(source).project, ["[[Work/Projects/Plan]]"]);
   assert.ok(source.content.endsWith("handwritten"));
   assert.equal(await promoteSpark(app, settings, card), undefined);
-  assert.equal(app.vault.getMarkdownFiles().length, 2);
+  assert.equal(app.vault.getMarkdownFiles().length, 3);
 });
 
 test("a retry completes a partial promotion, preserving edits and refusing an unrelated same-name project", async () => {
@@ -173,4 +167,102 @@ test("a retry completes a partial promotion, preserving edits and refusing an un
   await assert.rejects(promoteSpark(app, settings, otherCard), /同名项目/);
   assert.equal(project.content, before);
   assert.equal(fieldsOf(other).spark_status, "✅准备好");
+});
+
+test("selection and board use the same live spark template; only selection links the real source", async () => {
+  const app = openVault();
+  const prior = await app.vault.create("Inbox/访谈引言.md", "原文");
+  const custom = await app.vault.create("My/Templates/灵感卡片.md",
+    '---\ntype: 灵感卡片\ncaption: "{{title}}"\nsource: []\n---\n\n## 我自己的捕获栏\n%% pensea:捕获内容 %%\n');
+  const selected = ' 他说: "可以" \n其余原文和 {{date}} 均保留。 ';
+  const spark = await captureNote(app, settings, "灵感卡片", selected, prior);
+  assert.deepEqual(fieldsOf(spark).source, ["[[Inbox/访谈引言]]"]);
+  assert.equal(fieldsOf(spark).caption, '他说: "可以"');
+  assert.match(spark.content, /## 我自己的捕获栏/);
+  assert.ok(spark.content.includes(selected));
+  assert.equal(spark.content.split(selected).length, 2);
+  assert.equal(prior.content, "原文");
+
+  custom.content = "---\ntype: 灵感卡片\n---\n\n## 不使用插槽\n";
+  const quick = await captureNote(app, settings, "灵感卡片", " 直接输入 ");
+  assert.match(quick.content, /## 不使用插槽/);
+  assert.equal(quick.content.split(" 直接输入 ").length, 2);
+  assert.equal(fieldsOf(quick).source, undefined);
+});
+
+test("project retrospectives and concept cards keep the whole original chain and reject independent same names", async () => {
+  const app = openVault();
+  const { vault } = app;
+  await vault.create("My/Templates/项目复盘.md", "---\ntype: 项目复盘\nproject: []\n---\n\n## 实际结果\n");
+  await vault.create("My/Templates/概念卡片.md", "---\ntype: 概念卡片\nreview_stage: 费曼\nsource: []\n---\n\n## 可复用结论\n%% pensea:捕获内容 %%\n");
+  await vault.create("My/Templates/会议记录.md", "---\ntype: 会议记录\nproject: []\n---\n\n## 待办跟进\n");
+  const area = await vault.create("Areas/访谈.md", "我的领域");
+  const source = await vault.create("Sparks/定义结果.md", note({ type: "灵感卡片", stage: "准备好", area: "[[Areas/访谈.md|访谈]]" }));
+  const [spark] = await scanSparks(app, settings);
+  assert.equal(spark.status, "✅准备好");
+  const project = await promoteSpark(app, settings, spark);
+  assert.deepEqual(fieldsOf(project).source, ["[[Sparks/定义结果]]"]);
+  assert.deepEqual(fieldsOf(project).area, ["[[Areas/访谈]]"]);
+  assert.equal(projectStatus(fieldsOf(project)), "规划");
+  assert.equal(projectStatus({ type: "项目计划", stage: "规划", status: "进行中" }), "进行中");
+  assert.deepEqual(fieldsOf(source).project, ["[[Work/Projects/定义结果]]"]);
+
+  const [first, second] = await Promise.all([createProjectRecord(app, settings, project, "项目复盘"), createProjectRecord(app, settings, project, "项目复盘")]);
+  assert.equal(first, second);
+  first.content += "第一次手写的反思";
+  assert.equal(await createProjectRecord(app, settings, project, "项目复盘"), first);
+  assert.ok(first.content.endsWith("第一次手写的反思"));
+  assert.deepEqual(fieldsOf(first).project, ["[[Work/Projects/定义结果]]"]);
+  assert.deepEqual(fieldsOf(first).area, ["[[Areas/访谈]]"]);
+  assert.equal(projectStatus(fieldsOf(project)), "规划");
+  const concept = await captureNote(app, settings, "概念卡片", "先明确需求，再设计验收。", first);
+  assert.equal(concept.path, "Inbox/先明确需求，再设计验收。.md");
+  assert.equal(fieldsOf(concept).review_stage, "费曼");
+  assert.deepEqual(fieldsOf(concept).source, ["[[Work/Projects/定义结果 复盘]]"]);
+  assert.match(concept.content, /## 可复用结论/);
+  const meeting = await createProjectRecord(app, settings, project, "会议记录");
+  assert.deepEqual(fieldsOf(meeting).project, ["[[Work/Projects/定义结果]]"]);
+  assert.match(meeting.content, /## 待办跟进/);
+
+  const independent = await vault.create("Other/定义结果.md", note({ type: "项目计划", status: "进行中" }));
+  const unrelated = await vault.create("Other/定义结果 复盘.md", note({ type: "项目复盘", project: ["[[Work/Projects/定义结果]]"] }));
+  app.metadataCache.getFileCache = file => ({ frontmatter: fieldsOf(file) });
+  await assert.rejects(createProjectRecord(app, settings, independent, "项目复盘"), /同名/);
+  assert.equal(fieldsOf(unrelated).project[0], "[[Work/Projects/定义结果]]");
+  assert.equal(area.content, "我的领域");
+});
+
+test("an ambiguous legacy area never creates a false link; legacy promotion origins still permit retry", async () => {
+  const app = openVault();
+  await app.vault.create("Areas/管理.md", "一");
+  await app.vault.create("Archive/管理.md", "二");
+  const source = await app.vault.create("Sparks/旧卡.md", note({ type: "灵感卡片", stage: "准备好", area: "管理" }));
+  const [card] = await scanSparks(app, settings);
+  const partial = await app.vault.create("Work/Projects/旧卡.md", note({ type: "项目计划", status: "进行中", pensea_spark: source.path }));
+  assert.equal(await promoteSpark(app, settings, card), partial);
+  assert.equal(fieldsOf(partial).pensea_spark, source.path);
+  assert.deepEqual(fieldsOf(source).project, ["[[Work/Projects/旧卡]]"]);
+});
+
+test("project commands refuse template files and nested templates but accept a similar sibling directory", async () => {
+  const app = openVault();
+  const { vault } = app;
+  const factory = vault.getAbstractFileByPath("My/Templates/项目计划.md");
+  const nested = await vault.create("My/Templates/团队/另一份原稿.md", note({ type: "项目计划" }));
+  for (const kind of ["项目复盘", "会议记录"]) {
+    await vault.create("My/Templates/" + kind + ".md", note({ type: kind }));
+  }
+  const sibling = await vault.create("My/Templates-old/实际项目.md", note({ type: "项目计划" }));
+  const filesBefore = vault.getMarkdownFiles().map(f => f.path);
+  for (const file of [factory, nested]) {
+    for (const kind of ["项目复盘", "会议记录"]) {
+      await assert.rejects(createProjectRecord(app, settings, file, kind), /实际的项目计划/);
+    }
+  }
+  assert.deepEqual(vault.getMarkdownFiles().map(f => f.path), filesBefore);
+  for (const kind of ["项目复盘", "会议记录"]) {
+    const record = await createProjectRecord(app, settings, sibling, kind);
+    assert.ok(record.path.startsWith("My/Templates-old/"));
+    assert.deepEqual(fieldsOf(record).project, ["[[My/Templates-old/实际项目]]"]);
+  }
 });

@@ -5,6 +5,7 @@ const { compileFunction } = require("node:vm");
 const { buildSync } = require("esbuild");
 
 const { outputFiles } = buildSync({
+  loader: { ".md": "text" },
   entryPoints: [path.join(__dirname, "../src/editor/writing-assist.ts")],
   platform: "node",
   bundle: true,

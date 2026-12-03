@@ -1,5 +1,6 @@
 import { App, normalizePath, TFile } from "obsidian";
 import type { ParaWavesSettings } from "../types";
+import { readableBody } from "../utils/note-body";
 
 export function isWikiFile(path: string, wikiPath: string): boolean {
   if (!wikiPath.trim()) return false;
@@ -20,7 +21,7 @@ export class WikiReadBatch {
   read(file: TFile): Promise<string> {
     if (!this.originalPaths.has(file)) this.originalPaths.set(file, file.path);
     this.assertCurrent([file]);
-    return this.app.vault.cachedRead(file);
+    return this.app.vault.cachedRead(file).then(readableBody);
   }
 
   assertCurrent(files: Iterable<TFile> = this.originalPaths.keys()): void {

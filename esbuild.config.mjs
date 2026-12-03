@@ -8,6 +8,7 @@ esbuild
   .build({
     entryPoints: ["src/main.ts"],
     bundle: true,
+    loader: { ".md": "text" },
     external: [
       "obsidian",
       "electron",

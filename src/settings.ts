@@ -1,8 +1,12 @@
-import { App, PluginSettingTab, Setting, TextComponent } from "obsidian";
+import { App, Modal, Notice, PluginSettingTab, Setting, TextComponent } from "obsidian";
 import type ParaWavesPlugin from "./main";
 import { DEFAULT_SETTINGS } from "./types";
 import type { ParaWavesSettings } from "./types";
 import { sameApiOrigin } from "./llm/provider";
+import { defaultTemplateNames, optionalTemplateNames } from "./init/template-catalog";
+import { inspectTemplate } from "./init/templates";
+import type { TemplateStatus } from "./init/templates";
+import { installSelectedTemplate } from "./init/scaffolder";
 
 const PROVIDERS = [
   { name: "OpenAI", baseURL: "https://api.openai.com/v1", model: "gpt-4o-mini" },
@@ -307,6 +311,11 @@ export class ParaWavesSettingTab extends PluginSettingTab {
         );
     }
 
+    new Setting(containerEl)
+      .setName("模板管理")
+      .setDesc("查看默认模板的升级状态，或按需安装人物、习惯、清单和通用笔记模板。")
+      .addButton(button => button.setButtonText("查看模板").onClick(() => this.showTemplates()));
+
     // ─── Sparks ───
     containerEl.createEl("h3", { text: "Sparks 灵感池" });
 
@@ -361,5 +370,41 @@ export class ParaWavesSettingTab extends PluginSettingTab {
           this.display();
         })
       );
+  }
+
+  private showTemplates(): void {
+    const modal = new Modal(this.app);
+    const descriptions: Record<TemplateStatus, string> = {
+      missing: "目录中缺少这份模板，可以单独安装。",
+      current: "已安装当前原稿。",
+      historical: "与旧版原稿全文匹配，可以升级。",
+      custom: "保留自定义模板。",
+      draft: "有尚未保存的编辑，保留模板。",
+      blocked: "同名目录占用了模板文件路径。",
+    };
+    const render = async () => {
+      modal.contentEl.empty();
+      for (const [label, names] of [["默认模板", defaultTemplateNames], ["可选模板", optionalTemplateNames]] as const) {
+        modal.contentEl.createEl("h3", { text: label });
+        for (const name of names) {
+          const status = await inspectTemplate(this.app, this.plugin.settings, name);
+          const row = new Setting(modal.contentEl).setName(name).setDesc(descriptions[status]);
+          if (status !== "missing" && status !== "historical") continue;
+          row.addButton(button => button.setButtonText(status === "missing" ? "安装" : "升级").onClick(async () => {
+            button.setDisabled(true);
+            try {
+              await installSelectedTemplate(this.app, this.plugin, name);
+              await render();
+            } catch (error) {
+              new Notice(String(error));
+              button.setDisabled(false);
+            }
+          }));
+        }
+      }
+    };
+    modal.titleEl.textContent = "Pensea 模板";
+    modal.onOpen = () => { void render().catch(error => new Notice(String(error))); };
+    modal.open();
   }
 }

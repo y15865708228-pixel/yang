@@ -1,4 +1,4 @@
-import { MarkdownView, Notice, Plugin, WorkspaceLeaf, normalizePath, TFile, addIcon } from "obsidian";
+import { MarkdownView, Notice, Plugin, WorkspaceLeaf, TFile, addIcon } from "obsidian";
 import { DEFAULT_SETTINGS } from "./types";
 import type { ParaWavesSettings } from "./types";
 import { ParaWavesSettingTab } from "./settings";
@@ -6,6 +6,7 @@ import { moveScaffoldRecords, scaffoldVault } from "./init/scaffolder";
 import { fillNewDailyNote, generateDailyTemplate, localDateStr, openDailyNote } from "./daily/daily-note";
 import { createProvider } from "./llm/provider";
 import type { LLMProvider } from "./llm/provider";
+import { captureNote, createProjectRecord } from "./sparks/flow-notes";
 import { SPARKS_VIEW_TYPE, SparksView } from "./sparks/SparksView";
 import { getSRSData, buildReviewQueue, createReviewRenameHandler, invalidateReviewSource } from "./srs/review-scheduler";
 import { ReviewModal } from "./srs/review-modal";
@@ -240,46 +241,45 @@ export default class ParaWavesPlugin extends Plugin {
       },
     });
 
+    for (const kind of ["灵感卡片", "概念卡片"] as const) {
+      this.addCommand({
+        id: kind === "灵感卡片" ? "capture-selection" : "extract-concept",
+        name: kind === "灵感卡片" ? "选中文字转为灵感" : "从选区提炼概念卡片",
+        editorCallback: async (editor, view) => {
+          if (view.file) await this.captureSelection(kind, editor.getSelection(), view.file);
+        },
+      });
+    }
+    for (const kind of ["项目复盘", "会议记录"] as const) {
+      this.addCommand({
+        id: kind === "项目复盘" ? "project-retrospective" : "project-meeting",
+        name: kind === "项目复盘" ? "生成项目复盘" : "为当前项目新建会议记录",
+        callback: async () => {
+          const project = this.app.workspace.getActiveFile();
+          if (!project) { new Notice("请先打开项目计划"); return; }
+          try {
+            const file = await createProjectRecord(this.app, this.settings, project, kind);
+            await this.app.workspace.getLeaf(false).openFile(file);
+          } catch (error) {
+            new Notice("创建" + kind + "失败：" + (error instanceof Error ? error.message : String(error)));
+          }
+        },
+      });
+    }
+
     // 右键菜单
     this.registerEvent(
       this.app.workspace.on("editor-menu", (menu, editor, view) => {
         if (!(view instanceof MarkdownView)) return;
-        const selected = editor.getSelection().trim();
+        const selected = editor.getSelection();
+        const sourceFile = view.file;
 
         // ─── 选中文字时：灵感 + AI 改写 ───
-        if (selected) {
-          menu.addItem((item) => {
-            item.setTitle("🫧 转为灵感").onClick(async () => {
-              const title = selected.replace(/[/\\?%*:|"<>]/g, "-").substring(0, 50);
-              const sparkPath = normalizePath(`${this.settings.sparksPath}/${title}.md`);
-              if (this.app.vault.getAbstractFileByPath(sparkPath)) {
-                new Notice("同名灵感已存在");
-                return;
-              }
-              const source = view.file?.path ?? "";
-              const today = localDateStr(new Date());
-              const content = [
-                "---",
-                "type: 灵感卡片",
-                "stage: 待孵化",
-                "spark_status: 🫧待孵化",
-                `title: "${selected.substring(0, 100)}"`,
-                `source: "[[${source}]]"`,
-                'area: ""',
-                'project: ""',
-                "tags:",
-                "  - 灵感",
-                `created: ${today}`,
-                `updated: ${today}`,
-                "---",
-                "",
-                `## ${selected.substring(0, 100)}`,
-                "",
-              ].join("\n");
-              await this.app.vault.create(sparkPath, content);
-              new Notice(`🫧 灵感已创建：${title}`);
-            });
-          });
+        if (selected.trim() && sourceFile) {
+          menu.addItem(item => item.setTitle("🫧 转为灵感")
+            .onClick(() => this.captureSelection("灵感卡片", selected, sourceFile)));
+          menu.addItem(item => item.setTitle("从选区提炼概念卡片")
+            .onClick(() => this.captureSelection("概念卡片", selected, sourceFile)));
 
           if (this.llmProvider) {
             menu.addSeparator();
@@ -399,6 +399,15 @@ export default class ParaWavesPlugin extends Plugin {
   onunload() {
     // 清理视图
     this.app.workspace.detachLeavesOfType(SPARKS_VIEW_TYPE);
+  }
+
+  private async captureSelection(kind: "灵感卡片" | "概念卡片", text: string, source: TFile) {
+    try {
+      const note = await captureNote(this.app, this.settings, kind, text, source);
+      new Notice(kind + "已创建：" + note.basename);
+    } catch (error) {
+      new Notice("创建" + kind + "失败：" + (error instanceof Error ? error.message : String(error)));
+    }
   }
 
   async loadSettings() {

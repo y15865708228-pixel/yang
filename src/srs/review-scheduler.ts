@@ -2,6 +2,7 @@ import { parseYaml, TFile, TFolder } from "obsidian";
 import type { App, TAbstractFile } from "obsidian";
 import type { ParaWavesSettings, ReviewData, ReviewCard, PenseaPlugin } from "../types";
 import { sm2, isDue } from "./sm2";
+import { firstAuthoredParagraph } from "../utils/note-body";
 
 const SRS_DATA_KEY = "srsData";
 
@@ -15,6 +16,7 @@ interface FlashcardPair {
   front: string;
   back: string;
   lineIndex: number;
+  historyOnly: boolean;
 }
 
 function cardHash(content: string): string {
@@ -86,6 +88,13 @@ function scanFlashcards(body: string): FlashcardPair[] {
   let pendingFront: string[] = [];
   let pendingStartLine = -1;
 
+  function add(front: string, back: string, lineIndex: number) {
+    const question = firstAuthoredParagraph(front);
+    const answer = firstAuthoredParagraph(back);
+    const historyOnly = !question || !answer || (question === "问题" && answer === "答案");
+    cards.push({ front, back, lineIndex, historyOnly });
+  }
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const trimmed = masks[i].trim();
@@ -95,10 +104,7 @@ function scanFlashcards(body: string): FlashcardPair[] {
     if (colonIdx >= 0) {
       const front = line.slice(0, colonIdx).trim();
       const back = line.slice(colonIdx + 2).trim();
-      if (masks[i].slice(0, colonIdx).trim() && masks[i].slice(colonIdx + 2).trim() &&
-          !(front === "问题" && back === "答案")) {
-        cards.push({ front, back, lineIndex: i });
-      }
+      if (front && back) add(front, back, i);
       pendingFront = [];
       continue;
     }
@@ -116,9 +122,7 @@ function scanFlashcards(body: string): FlashcardPair[] {
         }
         const front = pendingFront.join("\n").trim();
         const back = backLines.join("\n").trim();
-        if (front && back) {
-          cards.push({ front, back, lineIndex: pendingStartLine });
-        }
+        if (front && back) add(front, back, pendingStartLine);
         pendingFront = [];
         i = j - 1;
       }
@@ -251,8 +255,10 @@ function parseReviewSource(content: string, hasWholeNoteHistory: boolean): Revie
     try {
       const properties = parseYaml(header[1]);
       monthlyArchive = properties?.type === "月度汇总";
-      const value = properties?.stage;
-      if (typeof value === "string") stage = value.trim();
+      for (const value of [properties?.review_stage, properties?.stage]) {
+        const candidate = typeof value === "string" ? value.trim() : "";
+        if (candidate === "复习" || candidate === "费曼") { stage = candidate; break; }
+      }
     } catch {
       // Independently authored flashcards remain usable in notes with malformed frontmatter.
     }
@@ -273,7 +279,8 @@ function parseReviewSource(content: string, hasWholeNoteHistory: boolean): Revie
     source.cards = scanFlashcards(authored);
   }
   if (stage === "复习" || stage === "费曼" || hasWholeNoteHistory) {
-    source.preview = body.trim().split(/\r?\n## /, 1)[0];
+    const preview = firstAuthoredParagraph(body.replace(/^[ \t]*\?[ \t]*\r?$/gm, ""));
+    if (preview || hasWholeNoteHistory) source.preview = preview;
   }
   return source;
 }
@@ -312,6 +319,8 @@ export async function buildReviewQueue(
       }
       flashcards = [...byFront.values()];
     }
+    // Older versions could score a heading or an empty-link pair. Keep its exact ID when a grade exists.
+    flashcards = flashcards.filter(card => !card.historyOnly || srsData[filePath + "#" + cardHash(card.front)]);
 
     if (flashcards.length > 0) {
       // 按行建卡

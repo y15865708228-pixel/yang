@@ -1,350 +1,9 @@
 import { App, Notice, TAbstractFile, TFile, TFolder, normalizePath } from "obsidian";
 import { DEFAULT_SETTINGS } from "../types";
 import type { ParaWavesSettings, PenseaPlugin } from "../types";
-import { defaultJournalTemplates, ensureFolder, legacyJournalTemplates, normalizedStock, readNote, vaultPath } from "./templates";
-import type { JournalTemplateName } from "./templates";
-
-// ─── 模板内容 ───
-
-const TEMPLATES: Record<string, string> = {
-  "Templates/通用笔记.md": `---
-type: 笔记
-area: ""
-tags: []
-created: {{date}}
----
-
-`,
-
-  "Templates/读书笔记.md": `---
-type: 读书笔记
-stage: 复习
-book: ""
-author: ""
-rating: /5
-tags:
-  - 读书笔记
-created: {{date}}
----
-
-> [!abstract] 一句话总结
-> 
-
-***
-
-## 要点
-
-1. 
-2. 
-3. 
-
-## 摘录
-
-> 
-
-***
-
-## 这本书改变了我什么
-
--
-`,
-
-  "Templates/概念卡片.md": `---
-type: 概念卡片
-stage: 复习
-concept: ""
-aliases: []
-tags:
-  - 概念
-created: {{date}}
----
-
-> [!info] 定义
-> 
-
-***
-
-## 我的理解
-
-> 
-
-## 例子
-
-> 
-
-***
-
-**关联**
-- [[]]
-`,
-
-  "Templates/课程笔记.md": `---
-type: 课程笔记
-stage: 复习
-course: ""
-platform: ""
-progress: 0%
-tags:
-  - 课程
-created: {{date}}
----
-
-## 第 _ 讲：{{title}}
-
-***
-
-> [!abstract] 要点
-> 
-
-**笔记**
-
--
-
-***
-
-**闪卡**
-问题::答案
-
-***
-
-- [ ] 行动项
-`,
-
-  "Templates/灵感卡片.md": `---
-type: 灵感卡片
-stage: 待孵化
-spark_status: 🫧待孵化
-source: ""
-area: ""
-tags:
-  - 灵感
-created: {{date}}
-updated: {{date}}
----
-
-> [!tip] 想法
-> 
-
-***
-
-**下一步**
-- [ ] 
-`,
-
-  "Templates/项目计划.md": `---
-type: 项目计划
-stage: 规划
-area: ""
-status: 进行中
-date_start: {{date}}
-date_end:
-tags:
-  - 项目
-created: {{date}}
----
-
-> [!target] 目标
-> 做完能得到什么
-
-***
-
-**成功标准**
-- [ ] 
-
-***
-
-**关键节点**
-- [ ] 
-- [ ] 
-
-***
-
-**下一步**
-- [ ] 
-`,
-
-  "Templates/项目复盘.md": `---
-type: 项目复盘
-stage: 费曼
-project: ""
-date_start:
-date_end: {{date}}
-tags:
-  - 复盘
-created: {{date}}
----
-
-|        |          |
-|:-------|:---------|
-| 目标   |          |
-| 实际   |          |
-| 差距   |          |
-
-***
-
-## 做得好的
-
-1. 
-2. 
-
-## 做得不好的
-
-1. 
-2. 
-
-***
-
-> [!tip] 学到的
-> 
-
-**下次改进**
-- 
-`,
-
-  "Templates/会议记录.md": `---
-type: 会议记录
-date: {{date}}
-topic: ""
-tags:
-  - 会议
-created: {{date}}
----
-
-**议题**
-1. 
-2. 
-
-***
-
-## 关键信息
-
-- 
-
-***
-
-**决议**
-- 
-
-**待办**
-- [ ] 
-`,
-
-  "Templates/每周回顾.md": defaultJournalTemplates["每周回顾"],
-  "Templates/日记.md": defaultJournalTemplates["日记"],
-
-  "Templates/网页剪藏.md": `---
-type: 网页剪藏
-source: ""
-author: ""
-tags: []
-created: {{date}}
----
-
-> [!abstract] 核心观点
-> 
-
-***
-
-## 我的看法
-
-> 
-
-***
-
-**行动**
-- [ ] 
-`,
-
-  "Templates/人物卡片.md": `---
-type: 人物卡片
-name: ""
-relation: ""
-contact: ""
-tags:
-  - 人脉
-created: {{date}}
----
-
-> [!info] 印象
-> 
-
-***
-
-**交集**
-- 
-
-***
-
-| 我能帮 | 对方能帮 |
-|:-------|:---------|
-|        |          |
-
-***
-
-**跟进**
-- [ ] 
-`,
-
-  "Templates/习惯追踪.md": `---
-type: 习惯追踪
-area: ""
-habit: ""
-frequency: 每日
-start: {{date}}
-target: 66
-tags:
-  - 习惯
-created: {{date}}
----
-
-> [!tip] 为什么养这个习惯
-> 
-
-> [!tip] 触发条件
-> 什么时候做
-
-***
-
-## 记录
-
-| 日期       | 完成 | 备注 |
-|:-----------|:----:|:-----|
-| {{date}}   |      |      |
-
-***
-
-**复盘**
-> 
-`,
-
-  "Templates/检查清单.md": `---
-type: 检查清单
-area: ""
-purpose: ""
-tags:
-  - 清单
-created: {{date}}
----
-
-> [!info] 什么时候用
-> 
-
-***
-
-## 清单
-
-- [ ] 
-- [ ] 
-- [ ] 
-- [ ] 
-- [ ] 
-
-***
-
-**备注**
-> 
-`,
-};
+import { ensureFolder, installVaultTemplate, readNote, vaultPath } from "./templates";
+import { defaultTemplateNames, factoryState, historicalTemplateNames, normalizedStock, optionalTemplateNames } from "./template-catalog";
+import type { TemplateName } from "./template-catalog";
 
 
 
@@ -594,12 +253,7 @@ Vault 初始化完成。
 type NoteSpec = { path: string; content: string; original: string };
 
 function scaffoldNotes(settings: ParaWavesSettings): NoteSpec[] {
-  const specs = Object.entries(TEMPLATES).map(([key, content]) => {
-    const name = key.slice("Templates/".length, -3);
-    const original = Object.prototype.hasOwnProperty.call(legacyJournalTemplates, name)
-      ? legacyJournalTemplates[name as JournalTemplateName] : content;
-    return { path: vaultPath(settings.templatesPath, name + ".md"), content, original };
-  });
+  const specs: NoteSpec[] = [];
   const homeLinks = [
     ["0-Inbox", settings.inboxPath], ["1-Projects", settings.projectsPath],
     ["2-Areas", settings.areasPath], ["3-Resources", settings.resourcesPath],
@@ -637,7 +291,11 @@ const historicalSignatures = new Map<string, string[]>([
   [SPARKS_MOC, ["be93ad6fbe3404c757b31443c716302204f2ded26a0655590561bf2ad3b55298"]],
 ]);
 
-async function matchesStock(text: string, original: string): Promise<boolean> {
+type StockReference = { template: string } | { system: string };
+
+async function matchesStock(text: string, reference: StockReference): Promise<boolean> {
+  if ("template" in reference) return (await factoryState(reference.template, text)) !== "custom";
+  const original = reference.system;
   const normalized = stockSignature(text);
   if (normalized === stockSignature(original)) return true;
   const historic = historicalSignatures.get(original);
@@ -647,10 +305,13 @@ async function matchesStock(text: string, original: string): Promise<boolean> {
   return historic.includes(hex);
 }
 
-function stockNotesByPath(settings: ParaWavesSettings): Map<string, string> {
-  const candidates = new Map<string, string>();
+function stockNotesByPath(settings: ParaWavesSettings): Map<string, StockReference> {
+  const candidates = new Map<string, StockReference>();
   for (const config of [DEFAULT_SETTINGS, { ...DEFAULT_SETTINGS, ...settings }]) {
-    for (const spec of scaffoldNotes(config)) candidates.set(spec.path, spec.original);
+    for (const spec of scaffoldNotes(config)) candidates.set(spec.path, { system: spec.original });
+    for (const name of [...defaultTemplateNames, ...optionalTemplateNames, ...historicalTemplateNames]) {
+      candidates.set(vaultPath(config.templatesPath, name + ".md"), { template: name });
+    }
   }
   return candidates;
 }
@@ -673,7 +334,7 @@ export function moveScaffoldRecords(
   // Enter the data queue synchronously, before the next rename or weekly report can read it.
   return plugin.updatePluginData(async data => {
     const records = (data.scaffoldFiles ?? {}) as ScaffoldFiles;
-    let originals: Map<string, string> | undefined;
+    let originals: Map<string, StockReference> | undefined;
     let changed = false;
     for (const { file, from, to } of moves) {
       if (records[to]?.ctime === file.stat.ctime && !records[from]) continue; // repeated folder/child event
@@ -720,27 +381,47 @@ export async function scaffoldVault(app: App, settings: ParaWavesSettings, plugi
     settings.archivePath, settings.tasksPath, settings.sparksPath, settings.dailyPath, settings.templatesPath, settings.wikiPath];
   for (const dir of dirs) await ensureFolder(app, dir);
 
-  const created: ScaffoldFiles = {};
+  const owned: ScaffoldFiles = {};
+  let created = 0;
   let skipped = 0;
+  let upgraded = 0;
   try {
+    for (const name of defaultTemplateNames) {
+      const installed = await installVaultTemplate(app, settings, name);
+      if (installed.action === "kept") { skipped++; continue; }
+      owned[installed.file.path] = { ctime: installed.file.stat.ctime };
+      if (installed.action === "created") created++;
+      else upgraded++;
+    }
     for (const spec of scaffoldNotes(settings)) {
       const existing = vault.getAbstractFileByPath(spec.path);
       if (existing instanceof TFile) { skipped++; continue; }
       if (existing) throw new Error("初始化文件路径被目录占用：" + spec.path);
       try {
         const file = await vault.create(spec.path, spec.content);
-        created[file.path] = { ctime: file.stat.ctime };
+        owned[file.path] = { ctime: file.stat.ctime };
+        created++;
       } catch (error) {
         if (!(vault.getAbstractFileByPath(spec.path) instanceof TFile)) throw error;
         skipped++;
       }
     }
   } finally {
-    if (Object.keys(created).length) {
+    if (Object.keys(owned).length) {
       await plugin.updatePluginData(data => {
-        data.scaffoldFiles = { ...(data.scaffoldFiles as ScaffoldFiles), ...created };
+        data.scaffoldFiles = { ...(data.scaffoldFiles as ScaffoldFiles), ...owned };
       });
     }
   }
-  new Notice("Pensea 初始化完成！新建 " + Object.keys(created).length + " 篇，保留已有 " + skipped + " 篇");
+  new Notice("Pensea 初始化完成。新建 " + created + " 篇，升级原装模板 " + upgraded + " 份，保留已有 " + skipped + " 篇。");
+}
+
+export async function installSelectedTemplate(app: App, plugin: PenseaPlugin, name: TemplateName) {
+  const result = await installVaultTemplate(app, plugin.settings, name);
+  if (result.action === "created" || result.action === "upgraded") {
+    await plugin.updatePluginData(data => {
+      data.scaffoldFiles = { ...(data.scaffoldFiles as ScaffoldFiles), [result.file.path]: { ctime: result.file.stat.ctime } };
+    });
+  }
+  return result.action;
 }

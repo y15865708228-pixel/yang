@@ -1,0 +1,22 @@
+{
+  "v013": {
+    "通用笔记": "---\ntype: 笔记\narea: \"\"\ntags: []\ncreated: {{date}}\n---\n\n",
+    "读书笔记": "---\ntype: 读书笔记\nstage: 复习\nbook: \"\"\nauthor: \"\"\nrating: /5\ntags:\n  - 读书笔记\ncreated: {{date}}\n---\n\n> [!abstract] 一句话总结\n> \n\n***\n\n## 要点\n\n1. \n2. \n3. \n\n## 摘录\n\n> \n\n***\n\n## 这本书改变了我什么\n\n-\n",
+    "概念卡片": "---\ntype: 概念卡片\nstage: 复习\nconcept: \"\"\naliases: []\ntags:\n  - 概念\ncreated: {{date}}\n---\n\n> [!info] 定义\n> \n\n***\n\n## 我的理解\n\n> \n\n## 例子\n\n> \n\n***\n\n**关联**\n- [[]]\n",
+    "课程笔记": "---\ntype: 课程笔记\nstage: 复习\ncourse: \"\"\nplatform: \"\"\nprogress: 0%\ntags:\n  - 课程\ncreated: {{date}}\n---\n\n## 第 _ 讲：{{title}}\n\n***\n\n> [!abstract] 要点\n> \n\n**笔记**\n\n-\n\n***\n\n**闪卡**\n问题::答案\n\n***\n\n- [ ] 行动项\n",
+    "灵感卡片": "---\ntype: 灵感卡片\nstage: 待孵化\nspark_status: 🫧待孵化\nsource: \"\"\narea: \"\"\ntags:\n  - 灵感\ncreated: {{date}}\nupdated: {{date}}\n---\n\n> [!tip] 想法\n> \n\n***\n\n**下一步**\n- [ ] \n",
+    "项目计划": "---\ntype: 项目计划\nstage: 规划\narea: \"\"\nstatus: 进行中\ndate_start: {{date}}\ndate_end:\ntags:\n  - 项目\ncreated: {{date}}\n---\n\n> [!target] 目标\n> 做完能得到什么\n\n***\n\n**成功标准**\n- [ ] \n\n***\n\n**关键节点**\n- [ ] \n- [ ] \n\n***\n\n**下一步**\n- [ ] \n",
+    "项目复盘": "---\ntype: 项目复盘\nstage: 费曼\nproject: \"\"\ndate_start:\ndate_end: {{date}}\ntags:\n  - 复盘\ncreated: {{date}}\n---\n\n|        |          |\n|:-------|:---------|\n| 目标   |          |\n| 实际   |          |\n| 差距   |          |\n\n***\n\n## 做得好的\n\n1. \n2. \n\n## 做得不好的\n\n1. \n2. \n\n***\n\n> [!tip] 学到的\n> \n\n**下次改进**\n- \n",
+    "会议记录": "---\ntype: 会议记录\ndate: {{date}}\ntopic: \"\"\ntags:\n  - 会议\ncreated: {{date}}\n---\n\n**议题**\n1. \n2. \n\n***\n\n## 关键信息\n\n- \n\n***\n\n**决议**\n- \n\n**待办**\n- [ ] \n",
+    "每周回顾": "---\ntype: 每周回顾\nweek: \"{{date:GGGG-WW}}\"\ndate: {{date}}\ntags:\n  - 周回顾\ncreated: {{date}}\n---\n\n## 本周完成\n\n- \n\n***\n\n> [!abstract] 本周学到\n> \n\n***\n\n## Sparks 变化\n\n| 灵感 | 之前 | 现在 | 决定 |\n|:-----|:-----|:-----|:-----|\n|      |      |      |      |\n\n***\n\n**下周重点**\n1. \n2. \n\n***\n\n| 精力 | 情绪 | 备注 |\n|:----:|:----:|:-----|\n| /10  | /10  |      |\n",
+    "日记": "---\ntype: 日记\ndate: {{date}}\nweather: \"\"\nmood: \"\"\ntags:\n  - 日记\ncreated: {{date}}\n---\n\n**今日三件事**\n- [ ] \n- [ ] \n- [ ] \n\n***\n\n## 记录\n\n***\n\n> [!quote] 感恩\n> \n\n**明日**\n- \n",
+    "网页剪藏": "---\ntype: 网页剪藏\nsource: \"\"\nauthor: \"\"\ntags: []\ncreated: {{date}}\n---\n\n> [!abstract] 核心观点\n> \n\n***\n\n## 我的看法\n\n> \n\n***\n\n**行动**\n- [ ] \n",
+    "人物卡片": "---\ntype: 人物卡片\nname: \"\"\nrelation: \"\"\ncontact: \"\"\ntags:\n  - 人脉\ncreated: {{date}}\n---\n\n> [!info] 印象\n> \n\n***\n\n**交集**\n- \n\n***\n\n| 我能帮 | 对方能帮 |\n|:-------|:---------|\n|        |          |\n\n***\n\n**跟进**\n- [ ] \n",
+    "习惯追踪": "---\ntype: 习惯追踪\narea: \"\"\nhabit: \"\"\nfrequency: 每日\nstart: {{date}}\ntarget: 66\ntags:\n  - 习惯\ncreated: {{date}}\n---\n\n> [!tip] 为什么养这个习惯\n> \n\n> [!tip] 触发条件\n> 什么时候做\n\n***\n\n## 记录\n\n| 日期       | 完成 | 备注 |\n|:-----------|:----:|:-----|\n| {{date}}   |      |      |\n\n***\n\n**复盘**\n> \n",
+    "检查清单": "---\ntype: 检查清单\narea: \"\"\npurpose: \"\"\ntags:\n  - 清单\ncreated: {{date}}\n---\n\n> [!info] 什么时候用\n> \n\n***\n\n## 清单\n\n- [ ] \n- [ ] \n- [ ] \n- [ ] \n- [ ] \n\n***\n\n**备注**\n> \n"
+  },
+  "v015": {
+    "日记": "---\ntype: 日记\ndate: {{date}}\nweather: \"\"\nmood: \"\"\ntags:\n  - 日记\ncreated: {{date}}\n---\n\n{{日记导航}}\n\n## 今日三件事\n\n{{昨日未完成}}\n- [ ] \n\n## 记录\n\n***\n\n> [!quote] 感恩\n> \n\n**明日**\n- \n",
+    "每周回顾": "---\ntype: 每周回顾\nweek: \"{{周次}}\"\ndate: {{date}}\ntags:\n  - 周回顾\ncreated: {{date}}\n---\n\n# {{title}}\n\n{{周报统计}}\n\n## 本周完成\n\n- \n\n> [!abstract] 本周学到\n> \n\n## 下周重点\n\n1. \n\n| 精力 | 情绪 | 备注 |\n|:----:|:----:|:-----|\n| /10  | /10  |      |\n"
+  }
+}

@@ -5,11 +5,14 @@ const { compileFunction } = require("node:vm");
 const { buildSync } = require("esbuild");
 
 const { outputFiles } = buildSync({
+  loader: { ".md": "text" },
   entryPoints: [path.join(__dirname, "../src/sparks/SparksView.ts")],
   platform: "node", bundle: true, format: "cjs", external: ["obsidian"], write: false,
 });
 const entry = { exports: {} };
+const { parseYaml, stringifyYaml } = require("./mock-flow-yaml.cjs");
 const obsidian = {
+  parseYaml, stringifyYaml, moment: require("moment"),
   ItemView: class {}, Modal: class {}, TFile: class {}, TFolder: class {},
   Notice: class {}, normalizePath: path.posix.normalize,
 };
@@ -49,10 +52,14 @@ async function openBoard() {
   const files = new Map();
   const plugin = { settings: { sparksPath: "Sparks", dailyPath: "Daily", onboardingCompleted: true }, readPluginData: async () => ({}) };
   const view = new SparksView({}, plugin);
+  const sparkTemplate = Object.assign(new obsidian.TFile(), { path: "Templates/灵感卡片.md", content: "---\ntype: 灵感卡片\n---\n\n## 想法\n%% pensea:捕获内容 %%" });
+  const sparksFolder = new obsidian.TFolder();
+  sparksFolder.children = [];
   const vault = {
-    getAbstractFileByPath: name => files.get(name),
+    getAbstractFileByPath: name => name === "Templates/灵感卡片.md" ? sparkTemplate : name === "Sparks" ? sparksFolder : files.get(name),
+    read: async file => file.content,
     getMarkdownFiles: () => [],
-    async create(name, body) { files.set(name, body); },
+    async create(name, body) { files.set(name, body); return Object.assign(new obsidian.TFile(), { path: name, basename: path.posix.basename(name, ".md") }); },
   };
   view.contentEl = new Element();
   view.app = { vault };
@@ -113,13 +120,14 @@ test("a pending save survives refresh, ignores repeated Enter and keeps subseque
   vault.create = async (...args) => {
     writes++;
     await new Promise(resolve => { finish = resolve; });
-    await create(...args);
+    return await create(...args);
   };
   type("先写这个");
   const pending = enter();
   const repeated = enter();
   await view.refresh();
   type("下一条草稿");
+  while (!finish) await new Promise(resolve => setImmediate(resolve));
   finish();
   await Promise.all([pending, repeated]);
   assert.equal(writes, 1);

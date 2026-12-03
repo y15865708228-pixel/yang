@@ -6,6 +6,7 @@ const { buildSync } = require("esbuild");
 
 // Run the real plugin and its review code against an in-memory Obsidian data file.
 const { outputFiles } = buildSync({
+  loader: { ".md": "text" },
   stdin: {
     resolveDir: path.join(__dirname, ".."),
     contents: `

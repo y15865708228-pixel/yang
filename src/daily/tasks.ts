@@ -1,3 +1,5 @@
+import { withoutHiddenMarkdown } from "../utils/note-body";
+
 export interface JournalTask {
   text: string;
   done: boolean;
@@ -21,41 +23,29 @@ export function taskTextSignature(text: string): string {
 
 /** Ignore examples and metadata without changing the original journal or its line numbers. */
 export function* journalLines(source: string): Generator<[number, string]> {
-  const lines = source.split(/\r?\n/);
-  let metadata = /^\uFEFF?---\s*$/.test(lines[0]);
+  // Comments in a YAML scalar are data and must never hide the Markdown after the header.
+  const header = /^\uFEFF?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(source);
+  const offset = header ? (header[0].match(/\n/g) ?? []).length : 0;
+  const lines = withoutHiddenMarkdown(source.slice(header?.[0].length ?? 0)).split(/\r?\n/);
   let fence = "";
-  let endComment = "";
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (metadata) {
-      if (i > 0 && /^(?:---|\.\.\.)\s*$/.test(line)) metadata = false;
-      continue;
-    }
-    if (endComment) {
-      if (line.includes(endComment)) endComment = "";
-      continue;
-    }
     const mark = /^ {0,3}(\x60{3,}|~{3,})/.exec(line);
     if (fence) {
       if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !line.trim().slice(mark[1].length).trim()) fence = "";
       continue;
     }
     if (mark) { fence = mark[1]; continue; }
-    const text = line.trimStart();
-    if (text.startsWith("<!--") || text.startsWith("%%")) {
-      const end = text.startsWith("%%") ? "%%" : "-->";
-      if (!text.slice(end === "%%" ? 2 : 4).includes(end)) endComment = end;
-      continue;
-    }
-    yield [i, line];
+    yield [i + offset, line];
   }
 }
 
 export function journalTasks(source: string): JournalTask[] {
   const tasks: JournalTask[] = [];
+  const originalLines = source.split(/\r?\n/);
   const headings: string[] = [];
   let label = "";
-  for (const [, line] of journalLines(source)) {
+  for (const [lineIndex, line] of journalLines(source)) {
     const heading = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
     if (heading) {
       headings.length = heading[1].length - 1;
@@ -67,8 +57,8 @@ export function journalTasks(source: string): JournalTask[] {
     if (bold) { label = bold[1]; continue; }
     const task = /^ {0,3}[-*+]\s+\[([ xX])\]\s+(.+?)\s*$/.exec(line);
     if (!task) continue;
-    const marker = /\s+<!-- pensea:carry (\d{4}-\d{2}-\d{2}\/[1-9]\d*)(?: ([a-f0-9]{16}))? -->$/.exec(task[2]);
-    const text = (marker ? task[2].slice(0, marker.index) : task[2]).trim();
+    const marker = /\s+<!-- pensea:carry (\d{4}-\d{2}-\d{2}\/[1-9]\d*)(?: ([a-f0-9]{16}))? -->\s*$/.exec(originalLines[lineIndex]);
+    const text = task[2].trim();
     if (text) tasks.push({
       text, done: task[1] !== " ", origin: marker?.[1], originSignature: marker?.[2], index: tasks.length + 1,
       section: [...headings, label].filter(Boolean).join(" / "),

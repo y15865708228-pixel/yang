@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const path = require("node:path");
+const fs = require("node:fs");
 const test = require("node:test");
 const { compileFunction } = require("node:vm");
 const { buildSync } = require("esbuild");
@@ -17,6 +18,7 @@ class TFile {
   }
 }
 const { outputFiles } = buildSync({
+  loader: { ".md": "text" },
   stdin: {
     resolveDir: path.join(__dirname, ".."),
     contents: 'export * from "./src/daily/monthly-archiver"; export { generateDailyTemplate } from "./src/daily/daily-note"; export * from "./src/weekly/weekly-report"; export { scaffoldVault } from "./src/init/scaffolder"; export { DEFAULT_SETTINGS } from "./src/types";',
@@ -25,7 +27,7 @@ const { outputFiles } = buildSync({
 });
 const entry = { exports: {} };
 compileFunction(outputFiles[0].text, ["module", "exports", "require"])(
-  entry, entry.exports, () => ({ TFile, TFolder, MarkdownView, Notice: class {}, normalizePath: path.posix.normalize }),
+  entry, entry.exports, () => ({ TFile, TFolder, MarkdownView, Modal: class {}, Notice: class {}, normalizePath: path.posix.normalize }),
 );
 const { archiveMonthlyDaily, generateDailyTemplate, generateWeeklyReport, collectWeeklyStats, scaffoldVault, DEFAULT_SETTINGS } = entry.exports;
 
@@ -55,6 +57,11 @@ function openVault() {
 function inMemoryPlugin() {
   const data = {};
   return { readPluginData: async () => data, updatePluginData: async update => { update(data); } };
+}
+
+async function installTemplate(app, name) {
+  const content = fs.readFileSync(path.join(__dirname, "../src/init/stock-templates", name + ".md"), "utf8");
+  return app.vault.create("Templates/" + name + ".md", content);
 }
 
 test("monthly archive retains original journals, legacy summaries and late edits across reruns", async () => {
@@ -128,6 +135,7 @@ test("monthly tasks count each current source once and protect edited or incompl
 
 test("weekly updates preserve the legacy report, handwritten sections and edits inside statistics", async () => {
   const app = openVault();
+  await installTemplate(app, "每周回顾");
   const { vault } = app;
   await vault.createFolder("Daily");
   const oldContent = "---\r\ntype: 每周回顾\r\n---\r\n## 本周完成\r\n已签合同\r\n## 下周计划\r\n周三寄样\r\n";
@@ -167,6 +175,7 @@ test("weekly updates preserve the legacy report, handwritten sections and edits 
 
 test("an unmarked 0.1.3 weekly report keeps its tables, checked tasks and handwriting; a new week generates once", async () => {
   const app = openVault(), { vault } = app;
+  await installTemplate(app, "每周回顾");
   const settings = { ...DEFAULT_SETTINGS, dailyPath: "Daily" };
   await vault.createFolder("Daily");
   const original = [
@@ -198,7 +207,8 @@ test("an unmarked 0.1.3 weekly report keeps its tables, checked tasks and handwr
   const newPath = await generateWeeklyReport(app, movedSettings, nextWeek);
   await generateWeeklyReport(app, movedSettings, { ...nextWeek, newNotes: 16 });
   const next = vault.getAbstractFileByPath(newPath).content;
-  for (const heading of ["## 本周概览", "## Sparks 灵感池", "## 未完成任务", "<!-- pensea:weekly "]) {
+  assert.deepEqual(next.match(/^## .+$/gm), ["## 这周推进了什么", "## 下周先做哪件", "## 自动统计"]);
+  for (const heading of ["本周概览", "Sparks 灵感池", "未完成任务", "<!-- pensea:weekly "]) {
     assert.equal(next.split(heading).length - 1, 1);
   }
   assert.match(next, /\| 新建笔记 \| 16 \|/);
@@ -225,6 +235,7 @@ test("reports exclude initializer output and this week's own report, while count
 
 test("carry chains use dated sources and final completion, keeping independent, reopened, and ambiguous tasks", async () => {
   const app = openVault(), plugin = inMemoryPlugin();
+  await installTemplate(app, "每周回顾");
   const settings = { ...DEFAULT_SETTINGS, dailyPath: "日记" };
   await app.vault.createFolder("日记");
   async function day(date, lines) { await app.vault.create("日记/2026-12-" + date + ".md", lines.join("\n")); }
@@ -259,6 +270,7 @@ test("carry chains use dated sources and final completion, keeping independent, 
 
 test("editing the wording on a carried task and completing it clears the original even after moving its source line", async () => {
   const app = openVault(), plugin = inMemoryPlugin();
+  await installTemplate(app, "日记");
   const settings = { ...DEFAULT_SETTINGS, dailyPath: "Daily" };
   await app.vault.createFolder("Daily");
   const original = await app.vault.create("Daily/2026-12-01.md", "## 今日任务\n- [ ] 整理合同初稿");
@@ -300,6 +312,7 @@ test("weekly templates own their layout, including empty templates, with no dupl
 
 test("a report with editor-only handwriting is protected inside the atomic write", async () => {
   const app = openVault(), settings = { ...DEFAULT_SETTINGS }, plugin = inMemoryPlugin();
+  await installTemplate(app, "每周回顾");
   const stats = await collectWeeklyStats(app, settings, plugin);
   const target = await generateWeeklyReport(app, settings, stats);
   const file = app.vault.getAbstractFileByPath(target);
@@ -310,4 +323,33 @@ test("a report with editor-only handwriting is protected inside the atomic write
   await assert.rejects(generateWeeklyReport(app, settings, { ...stats, newNotes: 51 }), /未保存/);
   assert.equal(file.content, original);
   assert.equal(other.editor.getValue(), draft);
+});
+
+test("Chinese default journal and old personal headings share real tasks and index only authored journal text", async () => {
+  const app = openVault(), {vault} = app, settings = { ...DEFAULT_SETTINGS, dailyPath: "日志" };
+  await vault.createFolder("日志");
+  const template = await installTemplate(app, "日记");
+  const end = new Date();
+  end.setDate(0);
+  const month = end.getFullYear() + "-" + String(end.getMonth() + 1).padStart(2, "0");
+  const day = n => month + "-" + String(n).padStart(2, "0");
+  const makeNote = (n, body) => vault.create("日志/" + day(n) + ".md", body);
+  await makeNote(1, "## Tasks\n- [ ] 确认交货日\n- [ ] %% 空占位 %%\n- [ ] [[]]\n## Log\n已收到合同。\n");
+  const today = await generateDailyTemplate(app, settings, day(2));
+  await makeNote(2, today);
+  assert.deepEqual(today.match(/^## .+$/gm), ["## 今日待办", "## 今日记录", "## 今日回看"]);
+  assert.equal(today.split("确认交货日").length - 1, 1);
+  assert.doesNotMatch(today, /空占位|%% pensea:/);
+  assert.equal(today.split("<< [[").length - 1, 1);
+  template.content = "\uFEFF---\r\ntype: 日记\r\n---\r\n\r\n## 今日回看\r\n%% 第一行 %%\r\n## 今日待办\r\n## 今日记录\r\n";
+  const third = await generateDailyTemplate(app, settings, day(3));
+  assert.match(third, /## 今日待办\r\n- \[ \] 确认交货日/);
+  await makeNote(3, third + "\r\n### 上午\r\n签妥补充条款。");
+  await makeNote(4, "## 记录\n补写会议结论。");
+  await archiveMonthlyDaily(app, settings);
+  const archive = vault.getAbstractFileByPath(settings.archivePath + "/Daily/" + month + ".md").content;
+  const index = archive.split("\n").find(line => line.startsWith("日志索引："));
+  assert.ok(index.includes(day(1) + "#Log") && index.includes(day(3) + "#今日记录") && index.includes(day(4) + "#记录"));
+  assert.ok(!index.includes(day(2)));
+  assert.ok(archive.includes(today));
 });

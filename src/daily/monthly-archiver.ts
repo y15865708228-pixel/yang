@@ -2,13 +2,14 @@ import { App, Notice, normalizePath, TFile, TFolder } from "obsidian";
 import type { ParaWavesSettings } from "../types";
 import { ensureFolder, hasEditorConflict, readNote } from "../init/templates";
 import { journalLines, journalTasks } from "./tasks";
+import { isAuthoredLine } from "../utils/note-body";
 
 function logHeadings(content: string): string[] {
   const lines = content.split(/\r?\n/);
   const headings = new Set<string>();
   const visible = new Map(journalLines(content));
   for (const [i, line] of visible) {
-    const log = /^ {0,3}(#{1,6})\s+(Log|Logs|记录|日志)\s*#*\s*$/i.exec(line);
+    const log = /^ {0,3}(#{1,6})\s+(Log|Logs|今日记录|记录|日志)\s*#*\s*$/i.exec(line);
     if (!log) continue;
     for (let j = i + 1; j < lines.length; j++) {
       const next = visible.get(j);
@@ -22,7 +23,10 @@ function logHeadings(content: string): string[] {
         if (lines[k]?.trim() === "> [!quote] 感恩") break;
         continue;
       }
-      if (next || /^ {0,3}(?:\x60{3,}|~{3,})/.test(lines[j])) { headings.add(log[2]); break; }
+      if (next !== undefined ? isAuthoredLine(next) : isAuthoredLine(lines[j])) {
+        headings.add(log[2]);
+        break;
+      }
     }
   }
   return [...headings];

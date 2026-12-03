@@ -1,32 +1,50 @@
-import { App, MarkdownView, TFile, TFolder, moment, normalizePath } from "obsidian";
+import { App, MarkdownView, Modal, Setting, TFile, TFolder, moment, normalizePath } from "obsidian";
+import type { Editor } from "obsidian";
 import type { ParaWavesSettings } from "../types";
 
-export type JournalTemplateName = "日记" | "每周回顾";
+import { defaultTemplateNames, factoryState, stockTemplates } from "./template-catalog";
+import type { TemplateName } from "./template-catalog";
 
 export function vaultPath(dir: string, name: string): string {
   return normalizePath([dir, name].filter(Boolean).join("/"));
 }
 
-function* openBuffers(app: App, file: TFile): Generator<string> {
+function* openEditors(app: App, file: TFile): Generator<Editor> {
   const workspace = app.workspace;
   const active = workspace?.activeEditor;
-  if (active?.file === file && active.editor) yield active.editor.getValue();
+  if (active?.file === file && active.editor) yield active.editor;
   for (const { view } of workspace?.getLeavesOfType?.("markdown") ?? []) {
     if (view instanceof MarkdownView && view.file === file && view.getMode() === "source") {
-      if (view.editor !== active?.editor) yield view.editor.getValue();
+      if (view.editor !== active?.editor) yield view.editor;
     }
   }
 }
 
 export function openSource(app: App, file: TFile): string | undefined {
-  return openBuffers(app, file).next().value;
+  return openEditors(app, file).next().value?.getValue();
+}
+
+type EditorRefresh = { before: string; after: string; editors: WeakSet<Editor> };
+const editorRefreshes = new WeakMap<TFile, EditorRefresh>();
+
+/** Only an editor that was clean at this exact file's upgrade may lag behind the disk. */
+function* changedBuffers(app: App, file: TFile, disk: string): Generator<string> {
+  const current = disk.replace(/\r\n/g, "\n");
+  const refresh = editorRefreshes.get(file);
+  for (const editor of openEditors(app, file)) {
+    const text = editor.getValue();
+    const value = text.replace(/\r\n/g, "\n");
+    if (refresh?.editors.has(editor)) {
+      if (value === refresh.before && current === refresh.after) continue;
+      // Once a pane catches up or the user edits it, subsequent edits (including Undo) are theirs.
+      if (value !== refresh.before || current !== refresh.before) refresh.editors.delete(editor);
+    }
+    if (value !== current) yield text;
+  }
 }
 
 export function hasEditorConflict(app: App, file: TFile, disk: string): boolean {
-  for (const draft of openBuffers(app, file)) {
-    if (draft.replace(/\r\n/g, "\n") !== disk.replace(/\r\n/g, "\n")) return true;
-  }
-  return false;
+  return !changedBuffers(app, file, disk).next().done;
 }
 
 export async function readNote(app: App, file: TFile): Promise<string> {
@@ -51,112 +69,133 @@ export async function ensureFolder(app: App, dir: string): Promise<void> {
   }
 }
 
-export function normalizedStock(source: string): string {
-  return source.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\n$/, "");
+export function templatePath(settings: ParaWavesSettings, name: TemplateName): string {
+  return vaultPath(settings.templatesPath ?? "Templates", name + ".md");
 }
 
-export const DEFAULT_DAILY = [
-  "---", "type: 日记", "date: {{date}}", 'weather: ""', 'mood: ""', "tags:", "  - 日记",
-  "created: {{date}}", "---", "", "{{日记导航}}", "", "## 今日三件事", "",
-  "{{昨日未完成}}", "- [ ] ", "", "## 记录", "", "***", "",
-  "> [!quote] 感恩", "> ", "", "**明日**", "- ", "",
-].join("\n");
+export type TemplateStatus = "missing" | "blocked" | "draft" | "current" | "historical" | "custom";
 
-export const DEFAULT_WEEKLY = [
-  "---", "type: 每周回顾", 'week: "{{周次}}"', "date: {{date}}", "tags:", "  - 周回顾",
-  "created: {{date}}", "---", "", "# {{title}}", "", "{{周报统计}}", "",
-  "## 本周完成", "", "- ", "", "> [!abstract] 本周学到", "> ", "",
-  "## 下周重点", "", "1. ", "", "| 精力 | 情绪 | 备注 |", "|:----:|:----:|:-----|",
-  "| /10  | /10  |      |", "",
-].join("\n");
+export async function inspectTemplate(app: App, settings: ParaWavesSettings, name: TemplateName): Promise<TemplateStatus> {
+  const entry = app.vault.getAbstractFileByPath(templatePath(settings, name));
+  if (!entry) return "missing";
+  if (!(entry instanceof TFile)) return "blocked";
+  const disk = await app.vault.read(entry);
+  return hasEditorConflict(app, entry, disk) ? "draft" : factoryState(name, disk);
+}
 
-export const defaultJournalTemplates: Record<JournalTemplateName, string> = {
-  "日记": DEFAULT_DAILY,
-  "每周回顾": DEFAULT_WEEKLY,
-};
+type InstallResult = { file: TFile; action: "created" | "upgraded" | "kept" };
 
-// The byte content shipped by earlier versions identifies untouched templates even in renamed folders.
-export const legacyJournalTemplates: Record<JournalTemplateName, string> = {
-  "每周回顾": `---
-type: 每周回顾
-week: "{{date:GGGG-WW}}"
-date: {{date}}
-tags:
-  - 周回顾
-created: {{date}}
----
+/** Only a byte-proven factory version may be replaced, and only if disk and all editors still agree. */
+export async function installVaultTemplate(app: App, settings: ParaWavesSettings, name: TemplateName): Promise<InstallResult> {
+  const { vault } = app;
+  const path = templatePath(settings, name);
+  let entry = vault.getAbstractFileByPath(path);
+  if (!entry) {
+    await ensureFolder(app, settings.templatesPath ?? "Templates");
+    if (path !== templatePath(settings, name)) throw new Error("模板目录已改变，请重试。");
+    try {
+      const file = await vault.create(path, stockTemplates[name]);
+      return { file, action: "created" };
+    } catch (error) {
+      entry = vault.getAbstractFileByPath(path);
+      if (!entry) throw error;
+    }
+  }
+  if (!(entry instanceof TFile)) throw new Error("模板路径已被目录占用：" + path);
+  const file = entry;
+  const kept: InstallResult = { file, action: "kept" };
+  const original = await vault.read(file);
+  if (hasEditorConflict(app, file, original) || await factoryState(name, original) !== "historical") return kept;
+  const text = stockTemplates[name].replace(/\r\n/g, "\n");
+  const replacement = (original.startsWith("\uFEFF") ? "\uFEFF" : "") +
+    (original.includes("\r\n") ? text.replace(/\n/g, "\r\n") : text);
+  const changed = new Error("模板或编辑器内容已改变");
+  let refresh: EditorRefresh | undefined;
+  try {
+    await vault.process(file, current => {
+      if (current !== original || file.path !== path || templatePath(settings,name) !== path ||
+          vault.getAbstractFileByPath(path) !== file || hasEditorConflict(app, file, current)) throw changed;
+      refresh = {
+        before: current.replace(/\r\n/g, "\n"), after: replacement.replace(/\r\n/g, "\n"),
+        editors: new WeakSet(Array.from(openEditors(app, file))),
+      };
+      editorRefreshes.set(file, refresh);
+      return replacement;
+    });
+    return { file, action: "upgraded" };
+  } catch (error) {
+    if (refresh && editorRefreshes.get(file) === refresh) editorRefreshes.delete(file);
+    if (error === changed) return kept;
+    throw error;
+  }
+}
 
-## 本周完成
+const restorations = new WeakMap<App, Map<string, Promise<TFile>>>();
 
--\x20
+function restoreMissing(app: App, settings: ParaWavesSettings, name: TemplateName): Promise<TFile> {
+  const path = templatePath(settings, name);
+  let pending = restorations.get(app);
+  if (!pending) { pending = new Map(); restorations.set(app, pending); }
+  const existing = pending.get(path);
+  if (existing) return existing;
+  const restore = new Promise<boolean>(resolve => {
+    const modal = new Modal(app);
+    let approved = false;
+    modal.onOpen = () => {
+      modal.titleEl.textContent = "补建缺少的模板";
+      modal.contentEl.createEl("p", { text: "未找到 " + path + "。可补建这一份默认模板后继续。" });
+      new Setting(modal.contentEl).addButton(b => b.setButtonText("取消").onClick(() => modal.close()))
+        .addButton(b => b.setButtonText("补建并继续").setCta().onClick(() => { approved = true; modal.close(); }));
+    };
+    modal.onClose = () => resolve(approved);
+    modal.open();
+  }).then(async approved => {
+    if (!approved) throw new Error("已取消补建模板：" + path);
+    if (path !== templatePath(settings, name)) throw new Error("模板目录已改变，请重试。");
+    return (await installVaultTemplate(app, settings, name)).file;
+  });
+  pending.set(path, restore);
+  const cleanup = () => pending.delete(path);
+  restore.then(cleanup, cleanup);
+  return restore;
+}
 
-***
+function templateDraft(app: App, entry: TFile, disk: string): string | undefined {
+  const drafts = new Map<string, string>();
+  for (const text of changedBuffers(app, entry, disk)) {
+    drafts.set(text.replace(/\r\n/g, "\n"), text);
+  }
+  if (drafts.size > 1) throw new Error("多个分栏中的模板草稿不同，请先保存：" + entry.path);
+  return drafts.values().next().value;
+}
 
-> [!abstract] 本周学到
->\x20
+export async function readVaultTemplate(app: App, settings: ParaWavesSettings, name: TemplateName): Promise<string> {
+  const path = templatePath(settings, name);
+  const entry = app.vault.getAbstractFileByPath(path) ?? await restoreMissing(app, settings, name);
+  if (!(entry instanceof TFile)) throw new Error("模板路径已被目录占用：" + path);
+  if (entry.path !== path || app.vault.getAbstractFileByPath(path) !== entry) throw new Error("模板位置已改变，请重试。");
+  const disk = await app.vault.read(entry);
+  const draft = templateDraft(app, entry, disk);
+  if (draft !== undefined) return draft;
+  if (defaultTemplateNames.includes(name) && await factoryState(name, disk) === "historical") {
+    await installVaultTemplate(app, settings, name);
+    if (entry.path !== path || app.vault.getAbstractFileByPath(path) !== entry) throw new Error("模板位置已改变，请重试。");
+    const latest = await app.vault.read(entry);
+    return templateDraft(app, entry, latest) ?? latest;
+  }
+  return disk;
+}
 
-***
+const slotPattern = /{{([^{}\r\n]+)}}|%%[ \t]*pensea:([^%\r\n]+?)[ \t]*%%/g;
 
-## Sparks 变化
-
-| 灵感 | 之前 | 现在 | 决定 |
-|:-----|:-----|:-----|:-----|
-|      |      |      |      |
-
-***
-
-**下周重点**
-1.\x20
-2.\x20
-
-***
-
-| 精力 | 情绪 | 备注 |
-|:----:|:----:|:-----|
-| /10  | /10  |      |
-`,
-
-  "日记": `---
-type: 日记
-date: {{date}}
-weather: ""
-mood: ""
-tags:
-  - 日记
-created: {{date}}
----
-
-**今日三件事**
-- [ ]\x20
-- [ ]\x20
-- [ ]\x20
-
-***
-
-## 记录
-
-***
-
-> [!quote] 感恩
->\x20
-
-**明日**
--\x20
-`,
-};
-
-export async function readVaultTemplate(app: App, settings: ParaWavesSettings, name: JournalTemplateName): Promise<string> {
-  const file = app.vault.getAbstractFileByPath(vaultPath(settings.templatesPath ?? "Templates", name + ".md"));
-  if (!file) return defaultJournalTemplates[name];
-  if (!(file instanceof TFile)) throw new Error("模板路径已被目录占用：" + file.path);
-  const text = await readNote(app, file);
-  return normalizedStock(text) === normalizedStock(legacyJournalTemplates[name])
-    ? defaultJournalTemplates[name] : text;
+export function hasTemplateSlot(source: string, key: string): boolean {
+  return Array.from(source.matchAll(slotPattern)).some(match => (match[1] ?? match[2]) === key);
 }
 
 export function renderTemplate(source: string, date: string, values: Record<string, string>): string {
-  return source.replace(/{{([^{}]+)}}/g, (original, key: string) => {
-    if (key === "date") return date;
+  return source.replace(slotPattern, (original, legacy: string | undefined, slot: string | undefined) => {
+    const key = legacy ?? slot!;
+    if (key === "date" || key === "date:YYYY-MM-DD") return date;
     if (Object.prototype.hasOwnProperty.call(values, key)) return values[key];
     if (key.startsWith("date:")) return moment(date, "YYYY-MM-DD", true).format(key.slice(5));
     return original;

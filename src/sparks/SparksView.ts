@@ -2,6 +2,7 @@ import { openDailyNote } from "../daily/daily-note";
 import { journalTasks } from "../daily/tasks";
 import { ItemView, WorkspaceLeaf, Menu, Notice, TFile, normalizePath, MarkdownView } from "obsidian";
 import type { Spark, SparkStatus, ParaWavesSettings, PenseaPlugin } from "../types";
+import { captureNote } from "./flow-notes";
 import { scanSparks, isStale, promoteSpark, updateSparkStatus } from "./spark-engine";
 import { processInbox } from "../wiki/ingest";
 import { lintWiki } from "../wiki/lint";
@@ -370,8 +371,8 @@ export class SparksView extends ItemView {
     input.addEventListener("keydown", async (e) => {
       if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
-      const text = input.value.trim();
-      if (!text || saving) return;
+      const text = input.value;
+      if (!text.trim() || saving) return;
       const submittedEdit = editCount;
       saving = true;
       try {
@@ -648,36 +649,8 @@ export class SparksView extends ItemView {
   // ─── 快速创建灵感 ───
 
   private async createSpark(text: string): Promise<boolean> {
-    const title = text.replace(/[/\\?%*:|"<>]/g, "-").substring(0, 50);
-    const path = normalizePath(`${this.settings.sparksPath}/${title}.md`);
-    const today = localDateStr(new Date());
-
-    if (this.app.vault.getAbstractFileByPath(path)) {
-      new Notice("同名灵感已存在");
-      return false;
-    }
-
-    const content = [
-      "---",
-      "type: 灵感卡片",
-      "stage: 待孵化",
-      "spark_status: 🫧待孵化",
-      `title: ${JSON.stringify(text)}`,
-      'source: "看板快记"',
-      'area: ""',
-      'project: ""',
-      "tags:",
-      "  - 灵感",
-      `created: ${today}`,
-      `updated: ${today}`,
-      "---",
-      "",
-      `## ${text}`,
-      "",
-    ].join("\n");
-
-    await this.app.vault.create(path, content);
-    new Notice(`🫧 灵感已创建：${title}`);
+    const file = await captureNote(this.app, this.settings, "灵感卡片", text);
+    new Notice("🫧 灵感已创建：" + file.basename);
     return true;
   }
 

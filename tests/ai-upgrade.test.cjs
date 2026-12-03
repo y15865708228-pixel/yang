@@ -5,6 +5,7 @@ const { compileFunction } = require("node:vm");
 const { buildSync } = require("esbuild");
 
 const { outputFiles } = buildSync({
+  loader: { ".md": "text" },
   stdin: {
     resolveDir: path.join(__dirname, ".."),
     contents: `

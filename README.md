@@ -32,7 +32,7 @@ Pensea 解决的核心问题就一个：**打开就知道做什么，做完就�
 
 ### 知识不再写了就忘
 
-写下实际的问答闪卡，或将笔记的 `stage` 设为「复习」「费曼」，就能按 SM-2 间隔复习。已有评分继续沿用原进度和到期日，包括在插件启用时改名或移动笔记、移动其所在文件夹的情况。灵感的孵化和项目的规划分别由 Sparks 与项目笔记管理。
+写下实际问答，或在 `review_stage` 属性填「复习」「费曼」，即可按 SM-2 间隔复习。概念卡默认选「费曼」，写入正文后才进入队列；学习笔记已留好该属性，可以稍后选择。旧 `stage` 与已有评分仍然有效，启用插件时改名或移动笔记和文件夹也会保留排期。
 
 ### Inbox 不用自己整理
 
@@ -48,7 +48,7 @@ AI 读取 Inbox，自动分类、生成摘要、写入知识库。扔进去就�
 
 日记顶部的前后日期链接指向设置中的日记目录。点击链接、从月历选日期或运行「打开今天的日记」，都可接着记；昨天未完成的事项会结转。周报将同一件结转任务列一次，勾选完成后从未完成清单移除。
 
-日记和周报分别读取模板目录中的 `日记.md` 和 `每周回顾.md`。可以在自定义周报模板中单独放一行 `{{周报统计}}`，指定自动统计的位置。模板文件缺失时使用内置默认。初始化生成的系统笔记会从周报的「新建笔记」统计中扣除。
+日记和周报分别读取模板目录中的 `日记.md` 和 `每周回顾.md`。新版日记使用「今日待办、今日记录、今日回看」，已有的 Tasks、Log、记录等栏目仍可结转或归档。周报先写「这周推进了什么」「下周先做哪件」，第三节自动汇总。自定义模板可用 `%% pensea:周报统计 %%` 或原有 `{{周报统计}}` 指定位置。缺少模板时可以单独补建；初始化生成的系统笔记会从周报的「新建笔记」统计中扣除。
 
 ### 智能命名
 
@@ -110,6 +110,8 @@ Pensea: 初始化 Vault 结构
 └── Tasks/            → 任务
 ```
 
+初始化安装九份模板：灵感卡片、网页剪藏、项目计划、会议记录、日记、每周回顾、学习笔记、概念卡片、项目复盘。人物卡片、习惯追踪、检查清单和通用笔记可在「设置 → Pensea → 模板管理」单独安装。旧库中手改的模板和已有的读书、课程笔记模板均保留。只有全文匹配已知旧版原稿的模板才会升级。
+
 ### 第二步：打开看板
 
 在命令面板执行 `Pensea: 打开 Sparks 看板`。在 Sparks 输入框写下第一条灵感并按回车，然后点击欢迎卡上的「开始使用 ✓」。这一步可以离线完成。
@@ -163,6 +165,7 @@ Pensea: 初始化 Vault 结构
 
 - 点灵感右侧的箭头按钮流转到下一阶段
 - 点击「立项」后，项目会建在设置的项目目录里。看板和周报分别统计「已立项」和「已放弃」。旧版记录了立项去向的灵感也会归入「已立项」。
+- 项目与来源灵感互相链接。在项目页可生成会议记录或复盘。选中复盘里的经验，执行「从选区提炼概念卡片」即可在 Inbox 创建带出处的概念卡。之后处理 Inbox，Wiki 页的来源可直接打开归位后的概念卡。
 
 **需要整理笔记时：**
 
@@ -187,6 +190,10 @@ Pensea: 初始化 Vault 结构
 | 命令 | 说明 | 需要 LLM |
 |------|------|----------|
 | `初始化 Vault 结构` | 创建 PARA 目录 + 模板 | 否 |
+| `选中文字转为灵感` | 将选区和出处写入灵感模板 | 否 |
+| `生成项目复盘` | 创建或打开当前项目的复盘 | 否 |
+| `为当前项目新建会议记录` | 生成带项目链接的会议记录 | 否 |
+| `从选区提炼概念卡片` | 在 Inbox 创建有来源的概念卡片 | 否 |
 | `打开 Sparks 看板` | 侧边栏看板 | 否 |
 | `测试 LLM 连接` | 验证 API 配置 | 是 |
 | `复习到期卡片` | 间隔重复复习 | 否 |
@@ -287,7 +294,7 @@ Promoting a ready spark creates a note in your configured projects folder. The b
 
 SM-2 schedules your reviews. With Pensea enabled, renaming or moving a note or its folder in Obsidian preserves the review history and next review date for the whole-note card and for individual flashcards.
 
-Use real question-and-answer cards, or set a note's `stage` to `复习` or `费曼` to review the note. Previously scored notes keep their schedules.
+Use real question-and-answer cards, or set the note's `review_stage` to `复习` or `费曼`. Concept cards start in Feynman mode and enter review when they have authored content. Learning notes have an empty review field ready to fill. The earlier `stage` property and existing schedules are supported.
 
 ### Inbox sorts itself
 
@@ -301,7 +308,9 @@ Ask questions against your knowledge base — AI retrieves relevant pages and sy
 
 Open daily notes from the calendar. Regenerating a weekly report updates the statistics and keeps your reflections and plans. If you edited the statistics block, or an older report has unmarked statistics, Pensea keeps your text and shows a notice. Monthly archival saves the full journal entries and pending tasks in a monthly report. The original notes stay at their existing paths. Run it again after adding or editing an entry to append the new version while keeping earlier snapshots.
 
-The previous and next date links stay in your configured journal folder. Edit `日记.md` and `每周回顾.md` in your templates folder to customize new notes. Put `{{周报统计}}` on a line in a custom weekly template to place the statistics. Weekly reports group carried tasks by origin and drop completed items.
+The previous and next date links stay in your configured journal folder. Edit `日记.md` and `每周回顾.md` in your templates folder to customize new notes. Use `%% pensea:周报统计 %%` or the earlier `{{周报统计}}` to place weekly statistics. Weekly reports group carried tasks by origin and drop completed items.
+
+Initialization installs nine workflow templates. Four more are available under Pensea settings: people, habits, checklists and a blank general note. Existing custom templates and older book and course templates stay in place. Projects link back to their sparks. From a project, generate a retrospective or meeting note. Extract a selected passage into a concept card in the Inbox, then process the Inbox to create a Wiki page linked to its filed source.
 
 ### Smart naming
 

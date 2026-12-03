@@ -4,7 +4,7 @@ import { scanSparks } from "../sparks/spark-engine";
 import { getSRSData } from "../srs/review-scheduler";
 import { isWikiFile } from "../wiki/wiki-path";
 import { getScaffoldNotePaths } from "../init/scaffolder";
-import { ensureFolder, hasEditorConflict, readNote, readVaultTemplate, renderTemplate } from "../init/templates";
+import { ensureFolder, hasEditorConflict, hasTemplateSlot, readNote, readVaultTemplate, renderTemplate } from "../init/templates";
 import { journalTasks, taskTextSignature } from "../daily/tasks";
 
 // 收集本周统计数据
@@ -132,19 +132,25 @@ export async function generateWeeklyReport(
     lines.push("");
   }
 
-  const statistics = lines.join("\n").trimEnd();
-  const digest = await statisticsDigest(statistics);
-  const block = `<!-- pensea:weekly ${digest} -->\n${statistics}\n<!-- /pensea:weekly -->`;
+  // 0.1.5's placeholder was its own section. The new template puts this slot inside 自动统计.
+  async function statisticsBlock(legacyHeadings: boolean) {
+    const statistics = (legacyHeadings ? lines : lines.map(line => line.replace(/^## /, ""))).join("\n").trimEnd();
+    const digest = await statisticsDigest(statistics);
+    return { digest, block: `<!-- pensea:weekly ${digest} -->\n${statistics}\n<!-- /pensea:weekly -->` };
+  }
   const { vault } = app;
   let report = vault.getAbstractFileByPath(filePath);
   if (!report) {
     await ensureFolder(app, dailyPath);
     // 0.1.3 always generated in Daily, even when a different directory was configured.
     const legacy = dailyPath !== "Daily" ? vault.getAbstractFileByPath(`Daily/${fileName}.md`) : null;
-    const initial = legacy instanceof TFile ? await readNote(app, legacy)
-      : renderTemplate(await readVaultTemplate(app, settings, "每周回顾"), today, {
-          title: fileName, 周次: stats.weekLabel, 周报统计: block,
-        });
+    let initial: string;
+    if (legacy instanceof TFile) initial = await readNote(app, legacy);
+    else {
+      const template = await readVaultTemplate(app, settings, "每周回顾");
+      const { block } = await statisticsBlock(template.includes("{{周报统计}}"));
+      initial = renderTemplate(template, today, { title: fileName, 周次: stats.weekLabel, 周报统计: block });
+    }
     try {
       report = await vault.create(filePath, initial);
       if (!(legacy instanceof TFile)) {
@@ -169,11 +175,12 @@ export async function generateWeeklyReport(
       return filePath;
     }
     // An intentionally empty or fully handwritten template owns the whole layout.
-    if (!last && !(await readVaultTemplate(app, settings, "每周回顾")).includes("{{周报统计}}")) return filePath;
+    if (!last && !hasTemplateSlot(await readVaultTemplate(app, settings, "每周回顾"), "周报统计")) return filePath;
     if (last && await statisticsDigest(last[2]) !== last[1]) {
       new Notice("周报统计区有手动修改，已保留原文。");
       return filePath;
     }
+    const { digest, block } = await statisticsBlock(last ? last[2].startsWith("## 本周概览") : true);
     if (last?.[1] === digest) return filePath;
     try {
       await vault.process(file, current => {
@@ -203,7 +210,7 @@ export async function generateWeeklyReport(
 }
 
 function hasUnmarkedStatistics(text: string): boolean {
-  return /^ {0,3}##[ \t]+(?:本周概览|Sparks 灵感池|未完成任务)[ \t]*\r?$/m.test(text);
+  return /^ {0,3}##[ \t]+(?:本周概览|Sparks 灵感池|未完成任务|自动统计)[ \t]*\r?$/m.test(text);
 }
 
 function lastStatisticsBlock(text: string) {

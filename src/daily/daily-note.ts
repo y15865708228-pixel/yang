@@ -1,6 +1,6 @@
 import { App, TFile } from "obsidian";
 import type { ParaWavesSettings } from "../types";
-import { ensureFolder, hasEditorConflict, readNote, readVaultTemplate, renderTemplate, vaultPath } from "../init/templates";
+import { ensureFolder, hasEditorConflict, hasTemplateSlot, readNote, readVaultTemplate, renderTemplate, vaultPath } from "../init/templates";
 import { journalLines, journalTasks, taskTextSignature } from "./tasks";
 
 export function localDateStr(d: Date): string {
@@ -32,7 +32,7 @@ function insertCarriedTasks(source: string, tasks: string): string {
   const lines = source.split("\n");
   const visible = Array.from(journalLines(source));
   const blankTask = visible.find(([, line]) => /^ {0,3}[-+*] \[ \]\s*$/.test(line));
-  const heading = visible.find(([, line]) => /^(?:#{1,6}\s+|\*\*)(?:今日三件事|今日任务|待办(?:事项)?|任务|Tasks)(?:\*\*)?[：:]?\s*$/i.test(line));
+  const heading = visible.find(([, line]) => /^(?:#{1,6}\s+|\*\*)(?:今日三件事|今日任务|今日待办|待办(?:事项)?|任务|Tasks)(?:\*\*)?[：:]?\s*$/i.test(line));
   const firstTask = visible.find(([, line]) => /^ {0,3}[-*+] \[[ xX]\]\s+/.test(line));
   const index = heading ? heading[0] + 1 : (blankTask ?? firstTask)?.[0];
   if (index === undefined) return belowProperties(source, tasks);
@@ -61,8 +61,8 @@ export async function generateDailyTemplate(app: App, settings: ParaWavesSetting
   let body = renderTemplate(source, date, {
     title: date, 日记导航: navigation, 前一天: link(yesterday), 后一天: link(tomorrow), 昨日未完成: carried,
   });
-  if (carried && !source.includes("{{昨日未完成}}")) body = insertCarriedTasks(body, carried);
-  if (!source.includes("{{日记导航}}") && !(source.includes("{{前一天}}") && source.includes("{{后一天}}"))) {
+  if (carried && !hasTemplateSlot(source, "昨日未完成")) body = insertCarriedTasks(body, carried);
+  if (!hasTemplateSlot(source, "日记导航") && !(hasTemplateSlot(source, "前一天") && hasTemplateSlot(source, "后一天"))) {
     body = belowProperties(body, navigation);
   }
   return eol === "\r\n" ? body.replace(/\n/g, eol) : body;

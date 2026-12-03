@@ -17,9 +17,11 @@ const obsidian = {
   Plugin: class {}, PluginSettingTab: class {}, ItemView: class {}, Modal: class {},
   FuzzySuggestModal: class {}, Notice: class {}, TFile, TFolder, addIcon() {},
   normalizePath: path.posix.normalize,
-  parseYaml: text => ({stage: /^stage:\s*(.+)$/m.exec(text)?.[1], type: /^type:\s*(.+)$/m.exec(text)?.[1]}),
+  parseYaml: text => Object.fromEntries([...text.matchAll(/^([\w_]+):[ \t]*(.*?)\s*$/gm)]
+    .map(([, key, value]) => [key, value.replace(/^"(.*)"$/, "$1")])),
 };
 const bundle = buildSync({
+  loader: { ".md": "text" },
   stdin: {
     resolveDir: path.join(__dirname, ".."),
     contents: `
@@ -347,4 +349,48 @@ test("the dashboard can rescan changed notes independently while reusing parsed 
   invalidateReviewSource(b);
   assert.deepEqual((await vault.queue()).map(c => c.frontContent), ["丙"]);
   assert.deepEqual(reads, [a.path, b.path, b.path]);
+});
+
+for (const [name, markdown, oldQuestion] of [
+  ["标题中的 C++ 语法", "## C++ std::vector\n%% 教学说明 %%", "## C++ std"],
+  ["多行占位链接", "[[]]\n?\n[[]]", "[[]]"],
+]) {
+  test(name + " does not create a flashcard or whole-note card, but an earlier score still resolves", async () => {
+    const file = Object.assign(new TFile("概念.md"), { content: "---\nreview_stage: 费曼\n---\n" + markdown });
+    assert.deepEqual(await (await openVault({}, [file])).queue(), []);
+    const questionHash = [...oldQuestion].reduce((hash, letter) => ((hash << 5) - hash + letter.charCodeAt(0)) | 0, 0);
+    const cardId = file.path + "#" + Math.abs(questionHash).toString(36);
+    const scored = review(file.path, { nextReview: "2000-01-01" });
+    const legacy = await openVault({ srsData: { [cardId]: scored } }, [file]);
+    const cards = await legacy.queue();
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].cardId, cardId);
+    assert.equal(cards[0].frontContent, oldQuestion);
+    assert.deepEqual(cards[0].reviewData, scored);
+    assert.equal(legacy.writes(), 0);
+  });
+}
+
+test("stock concepts only enter review after real text, while explicit modes and legacy ratings keep their meaning", async () => {
+  const fs = require("node:fs");
+  const stock = name => fs.readFileSync(path.join(__dirname, "../src/init/stock-templates", name + ".md"), "utf8");
+  const note = (name, content) => Object.assign(new TFile(name + ".md"), { content });
+  const blank = stock("概念卡片");
+  const learning = stock("学习笔记") + "\n我们观察了订单交付。";
+  const rated = review("旧评分.md", { nextReview: "2000-01-01" });
+  const session = await openVault({ srsData: { "旧评分.md": rated } }, [
+    note("空概念", blank), note("空学习阶段", learning),
+    note("空提示", blank + "\n- [ ] %% 详情 %%\n[[]]\n问题::答案\n"),
+    note("概念正文", blank + "\n重复测量能区分随机误差。 %% 不显示 %%"),
+    note("已选学习复习", learning.replace('review_stage: ""', 'review_stage: 复习')),
+    note("两种阶段", "---\nreview_stage: 费曼\nstage: 复习\n---\n## 说明\n%% 隐藏 %%\n我来解释。\n"),
+    note("旧评分", blank),
+  ]);
+  const cards = await session.queue();
+  assert.deepEqual(cards.map(c => [c.filePath, c.stage, c.frontContent]), [
+    ["概念正文.md", "费曼", "重复测量能区分随机误差。"], ["已选学习复习.md", "复习", "我们观察了订单交付。"],
+    ["两种阶段.md", "费曼", "我来解释。"], ["旧评分.md", "费曼", ""],
+  ]);
+  assert.deepEqual(cards.at(-1).reviewData, rated);
+  assert.equal(session.writes(), 0);
 });

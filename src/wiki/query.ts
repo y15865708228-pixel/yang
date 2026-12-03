@@ -3,6 +3,8 @@ import type { ParaWavesSettings, PenseaPlugin } from "../types";
 import type { LLMProvider } from "../llm/provider";
 import { semanticSearch } from "./embedding-index";
 import { isWikiFile, WikiReadBatch } from "./wiki-path";
+import { readableBody } from "../utils/note-body";
+import { journalLines } from "../daily/tasks";
 
 const QUERY_SYSTEM = `你是 Pensea 知识库的问答助手。请基于提供的 wiki 内容回答问题。
 规则：
@@ -129,11 +131,20 @@ export async function saveQueryAsWiki(
   const safeName = title.replace(/[/\\?%*:|"<>]/g, "-");
   const path = normalizePath(`${settings.wikiPath}/${safeName}.md`);
 
+  const citations = new Set<string>();
+  for (const [, line] of journalLines(readableBody(answer))) {
+    if (/^(?: {4}|\t)/.test(line)) continue;
+    const prose = line.replace(/(\x60+).*?\1(?!\x60)/g, "");
+    for (const link of prose.matchAll(/\[\[([^\]|#\n]+)(?:[^\]\n]*)\]\]/g)) {
+      const target = app.metadataCache.getFirstLinkpathDest(link[1], path);
+      if (target && isWikiFile(target.path, settings.wikiPath)) citations.add("[[" + target.path.replace(/\.md$/i, "") + "]]");
+    }
+  }
   const content = [
     "---",
     `type: wiki-page`,
-    `title: "${title}"`,
-    `source: "query"`,
+    "title: " + JSON.stringify(title),
+    "source: " + JSON.stringify([...citations]),
     `created_by: waves`,
     `created: ${new Date().toISOString().slice(0, 10)}`,
     "---",
