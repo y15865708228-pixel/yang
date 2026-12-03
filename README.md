@@ -32,7 +32,7 @@ Pensea 解决的核心问题就一个：**打开就知道做什么，做完就�
 
 ### 知识不再写了就忘
 
-SM-2 间隔重复算法自动排复习。启用插件时，在 Obsidian 中改名或移动笔记、移动或重命名所在文件夹，整篇笔记和每张闪卡都沿用原来的复习进度与下次复习日期。
+写下实际的问答闪卡，或将笔记的 `stage` 设为「复习」「费曼」，就能按 SM-2 间隔复习。已有评分继续沿用原进度和到期日，包括在插件启用时改名或移动笔记、移动其所在文件夹的情况。灵感的孵化和项目的规划分别由 Sparks 与项目笔记管理。
 
 ### Inbox 不用自己整理
 
@@ -44,7 +44,11 @@ AI 读取 Inbox，自动分类、生成摘要、写入知识库。扔进去就�
 
 ### 日记、周报、归档一条龙
 
-从月历打开日记。生成周报会更新自动统计，保留手写回顾和下周计划。月度归档将上月日记的完整正文和未完成任务收进月报，原日记保留在原位置。重复归档时，新增或补写的日记会追加到月报，已有记录继续保留。
+从月历打开日记。重新生成周报会更新自动统计，保留手写回顾和下周计划。如果你改过统计区，或打开的是缺少区块标记的旧版统计，插件会保留原文并提示。月度归档将上月日记的完整正文和未完成任务收进月报，原日记保留在原位置。重复归档时，新增或补写的日记会追加到月报，已有记录继续保留。
+
+日记顶部的前后日期链接指向设置中的日记目录。点击链接、从月历选日期或运行「打开今天的日记」，都可接着记；昨天未完成的事项会结转。周报将同一件结转任务列一次，勾选完成后从未完成清单移除。
+
+日记和周报分别读取模板目录中的 `日记.md` 和 `每周回顾.md`。可以在自定义周报模板中单独放一行 `{{周报统计}}`，指定自动统计的位置。模板文件缺失时使用内置默认。初始化生成的系统笔记会从周报的「新建笔记」统计中扣除。
 
 ### 智能命名
 
@@ -194,6 +198,7 @@ Pensea: 初始化 Vault 结构
 | `继续写` | AI 续写 | 是 |
 | `智能命名当前笔记` | AI 生成文件名 | 是 |
 | `生成本周回顾` | 自动周报 | 否 |
+| `打开今天的日记` | 在设定的日记目录打开或创建今天的记录 | 否 |
 | `归档上月日记` | 合并归档 | 否 |
 
 ---
@@ -282,6 +287,8 @@ Promoting a ready spark creates a note in your configured projects folder. The b
 
 SM-2 schedules your reviews. With Pensea enabled, renaming or moving a note or its folder in Obsidian preserves the review history and next review date for the whole-note card and for individual flashcards.
 
+Use real question-and-answer cards, or set a note's `stage` to `复习` or `费曼` to review the note. Previously scored notes keep their schedules.
+
 ### Inbox sorts itself
 
 AI reads your inbox, classifies notes, writes summaries, and files them into the knowledge base. Just drop things in.
@@ -292,7 +299,9 @@ Ask questions against your knowledge base — AI retrieves relevant pages and sy
 
 ### Journal, weekly reports, archival — handled
 
-Open daily notes from the calendar. Regenerating a weekly report updates the statistics and keeps your reflections and plans. Monthly archival saves the full journal entries and pending tasks in a monthly report. The original notes stay at their existing paths. Run it again after adding or editing an entry to append the new version while keeping earlier snapshots.
+Open daily notes from the calendar. Regenerating a weekly report updates the statistics and keeps your reflections and plans. If you edited the statistics block, or an older report has unmarked statistics, Pensea keeps your text and shows a notice. Monthly archival saves the full journal entries and pending tasks in a monthly report. The original notes stay at their existing paths. Run it again after adding or editing an entry to append the new version while keeping earlier snapshots.
+
+The previous and next date links stay in your configured journal folder. Edit `日记.md` and `每周回顾.md` in your templates folder to customize new notes. Put `{{周报统计}}` on a line in a custom weekly template to place the statistics. Weekly reports group carried tasks by origin and drop completed items.
 
 ### Smart naming
 

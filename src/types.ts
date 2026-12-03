@@ -7,7 +7,7 @@ export interface PenseaPlugin {
   llmProvider: import("./llm/provider").LLMProvider | null;
   loadData(): Promise<Record<string, unknown> | null>;
   readPluginData(): Promise<Record<string, unknown> | null>;
-  updatePluginData(update: (data: Record<string, unknown>) => void | false): Promise<void>;
+  updatePluginData(update: (data: Record<string, unknown>) => void | false | Promise<void | false>): Promise<void>;
   saveSettings(changes?: Partial<ParaWavesSettings>): Promise<void>;
   generateDailyTemplate(ds: string): Promise<string>;
 }

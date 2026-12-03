@@ -289,6 +289,8 @@ export class ParaWavesSettingTab extends PluginSettingTab {
       { key: "resourcesPath", label: "Resources 路径" },
       { key: "archivePath", label: "Archive 路径" },
       { key: "sparksPath", label: "Sparks 路径" },
+      { key: "dailyPath", label: "日记目录" },
+      { key: "templatesPath", label: "模板目录" },
       { key: "wikiPath", label: "LLM Wiki 路径" },
     ];
 

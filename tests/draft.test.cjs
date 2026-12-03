@@ -47,7 +47,7 @@ class Element {
 
 async function openBoard() {
   const files = new Map();
-  const plugin = { settings: { sparksPath: "Sparks", onboardingCompleted: true }, readPluginData: async () => ({}) };
+  const plugin = { settings: { sparksPath: "Sparks", dailyPath: "Daily", onboardingCompleted: true }, readPluginData: async () => ({}) };
   const view = new SparksView({}, plugin);
   const vault = {
     getAbstractFileByPath: name => files.get(name),

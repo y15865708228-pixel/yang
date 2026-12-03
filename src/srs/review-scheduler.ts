@@ -1,4 +1,4 @@
-import { TFile, TFolder } from "obsidian";
+import { parseYaml, TFile, TFolder } from "obsidian";
 import type { App, TAbstractFile } from "obsidian";
 import type { ParaWavesSettings, ReviewData, ReviewCard, PenseaPlugin } from "../types";
 import { sm2, isDue } from "./sm2";
@@ -26,31 +26,77 @@ function cardHash(content: string): string {
   return Math.abs(hash).toString(36);
 }
 
+// Preserve offsets into the source (and hence existing card IDs) while hiding delimiters in examples.
+function flashcardMasks(lines: string[]): string[] {
+  let fence = "";
+  let commentEnd = "";
+  return lines.map(line => {
+    const body = line.replace(/^(?: {0,3}>[ \t]?)+/, "").trimEnd();
+    if (fence) {
+      const closer = body.trim();
+      if (closer.startsWith(fence) && /^(?:\x60+|~+)$/.test(closer)) fence = "";
+      return "";
+    }
+    if (!commentEnd) {
+      if (/^(?: {4}|\t)/.test(body)) return "";
+      const start = /^\s*(?:[-*+]\s+|\d+[.)]\s+)?(\x60{3,}|~{3,})(.*)$/.exec(body);
+      if (start && (start[1][0] !== "\x60" || !start[2].includes("\x60"))) {
+        fence = start[1];
+        return "";
+      }
+    }
+
+    let mask = "";
+    let position = 0;
+    const markers = /%%|<!--|\x60+/g;
+    while (position < line.length) {
+      if (commentEnd) {
+        const end = line.indexOf(commentEnd, position);
+        if (end < 0) return mask;
+        const after = end + commentEnd.length;
+        mask += " ".repeat(after - position);
+        commentEnd = "";
+        position = after;
+        continue;
+      }
+
+      markers.lastIndex = position;
+      const marker = markers.exec(line);
+      if (!marker) return mask + line.slice(position);
+      mask += line.slice(position, marker.index);
+      position = markers.lastIndex;
+      if (marker[0][0] === "\x60") {
+        const end = line.slice(position).match(new RegExp("(?:^|[^\x60])\x60{" + marker[0].length + "}(?!\x60)"));
+        if (end) position += end.index! + end[0].length;
+        // Keep inline code available as a question or answer, but hide its own :: delimiter.
+        mask += line.slice(marker.index, position).replace(/:/g, " ");
+      } else {
+        commentEnd = marker[0] === "%%" ? "%%" : "-->";
+        mask += " ".repeat(marker[0].length);
+      }
+    }
+    return mask;
+  });
+}
+
 function scanFlashcards(body: string): FlashcardPair[] {
   const cards: FlashcardPair[] = [];
   const lines = body.split("\n");
-  let inCodeBlock = false;
+  const masks = flashcardMasks(lines);
   let pendingFront: string[] = [];
   let pendingStartLine = -1;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const trimmed = line.trim();
-
-    // 跟踪代码块
-    if (trimmed.startsWith("```")) {
-      inCodeBlock = !inCodeBlock;
-      pendingFront = [];
-      continue;
-    }
-    if (inCodeBlock) continue;
+    const trimmed = masks[i].trim();
 
     // 单行 :: 分隔符
-    const colonIdx = line.indexOf("::");
+    const colonIdx = masks[i].indexOf("::");
     if (colonIdx >= 0) {
       const front = line.slice(0, colonIdx).trim();
       const back = line.slice(colonIdx + 2).trim();
-      if (front && back) {
+      if (masks[i].slice(0, colonIdx).trim() && masks[i].slice(colonIdx + 2).trim() &&
+          !(front === "问题" && back === "答案")) {
         cards.push({ front, back, lineIndex: i });
       }
       pendingFront = [];
@@ -63,8 +109,8 @@ function scanFlashcards(body: string): FlashcardPair[] {
         const backLines: string[] = [];
         let j = i + 1;
         while (j < lines.length) {
-          const nt = lines[j].trim();
-          if (nt === "" || nt === "?" || lines[j].includes("::")) break;
+          const nt = masks[j].trim();
+          if (nt === "" || nt === "?" || masks[j].includes("::")) break;
           backLines.push(lines[j]);
           j++;
         }
@@ -161,6 +207,77 @@ function moveReviewHistory(plugin: PenseaPlugin, moves: Map<string, ReviewMove>)
 
 // ─── 构建复习队列 ───
 
+interface ReviewSource {
+  stage: string;
+  cards: FlashcardPair[];
+  snapshots?: { target: string; cards: FlashcardPair[] }[];
+  preview?: string;
+}
+
+// The dashboard also asks for the queue. Keep parsed cards, never ratings or due dates.
+const reviewSources = new WeakMap<TFile, {
+  mtime: number; size: number; hasWholeNoteHistory: boolean; source: Promise<ReviewSource>;
+}>();
+
+export function invalidateReviewSource(file: TAbstractFile) {
+  if (file instanceof TFile) reviewSources.delete(file);
+}
+
+function readReviewSource(app: App, file: TFile, hasWholeNoteHistory: boolean): Promise<ReviewSource> {
+  const { mtime, size } = file.stat ?? {};
+  const cached = reviewSources.get(file);
+  if (cached && cached.mtime === mtime && cached.size === size &&
+      hasWholeNoteHistory === cached.hasWholeNoteHistory) return cached.source;
+
+  const source = app.vault.cachedRead(file).then(text => parseReviewSource(text, hasWholeNoteHistory));
+  if (Number.isFinite(mtime) && Number.isFinite(size)) {
+    const entry = { mtime, size, hasWholeNoteHistory, source };
+    reviewSources.set(file, entry);
+    source.catch(() => {
+      if (reviewSources.get(file) === entry) reviewSources.delete(file);
+    });
+  }
+  return source;
+}
+
+const frontmatter = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+
+function parseReviewSource(content: string, hasWholeNoteHistory: boolean): ReviewSource {
+  const header = frontmatter.exec(content);
+  const body = header ? content.slice(header[0].length) : content;
+  let stage = "";
+  let monthlyArchive = false;
+  if (header) {
+    try {
+      const properties = parseYaml(header[1]);
+      monthlyArchive = properties?.type === "月度汇总";
+      const value = properties?.stage;
+      if (typeof value === "string") stage = value.trim();
+    } catch {
+      // Independently authored flashcards remain usable in notes with malformed frontmatter.
+    }
+  }
+  const source: ReviewSource = { stage, cards: [] };
+  if (body.includes("::") || /^\s*\?\s*$/m.test(body)) {
+    let authored = body;
+    if (monthlyArchive && body.includes("<!-- pensea:daily-end ")) {
+      const snapshots: NonNullable<ReviewSource["snapshots"]> = [];
+      // Only complete sections emitted by the monthly archiver are copies of a journal.
+      const section = /^## (\d{4}-\d{2}-\d{2})\r?\n原日记：\[\[([^\]|\r\n]+)(?:\|[^\]\r\n]*)?\]\]\r?\n\r?\n([\s\S]*?)^<!-- pensea:daily-end \1 -->\r?$/gm;
+      authored = body.replace(section, (_, _date: string, target: string, journal: string) => {
+        snapshots.push({ target, cards: scanFlashcards(journal.replace(frontmatter, "")) });
+        return "\n";
+      });
+      if (snapshots.length) source.snapshots = snapshots.reverse();
+    }
+    source.cards = scanFlashcards(authored);
+  }
+  if (stage === "复习" || stage === "费曼" || hasWholeNoteHistory) {
+    source.preview = body.trim().split(/\r?\n## /, 1)[0];
+  }
+  return source;
+}
+
 export async function buildReviewQueue(
   app: App,
   settings: ParaWavesSettings,
@@ -169,20 +286,32 @@ export async function buildReviewQueue(
   const queue: ReviewCard[] = [];
   // Keep paths aligned with this SRS snapshot if a file moves during the asynchronous scan.
   const files = app.vault.getMarkdownFiles().map(file => ({ file, filePath: file.path }));
+  const paths = new Set(files.map(({ filePath }) => filePath));
+  const templatesRoot = settings.templatesPath.replace(/[\\/]+/g, "/").replace(/^\/|\/$/g, "");
   for (const { file, filePath } of files) {
-    if (filePath.startsWith(settings.templatesPath)) continue;
-    if (filePath.startsWith(".obsidian")) continue;
+    if (templatesRoot && filePath.startsWith(templatesRoot + "/")) continue;
+    if (filePath.startsWith(".obsidian/")) continue;
 
-    const cache = app.metadataCache.getFileCache(file);
-    const fm = cache?.frontmatter;
-    if (!fm || !fm.stage) continue;
-
-    const content = await app.vault.cachedRead(file);
-    const frontmatterEnd = content.indexOf("---", 4);
-    const body = frontmatterEnd >= 0 ? content.slice(frontmatterEnd + 3).trim() : content;
-
-    // 扫描闪卡分隔符
-    const flashcards = scanFlashcards(body);
+    const source = await readReviewSource(app, file, !!srsData[filePath]);
+    const { stage, preview } = source;
+    let flashcards = source.cards;
+    if (source.snapshots) {
+      const byFront = new Map(flashcards.map(card => [card.front, card]));
+      const newerSnapshots = new Set<string>();
+      // Read newest first so the answer to a previously scored question stays current.
+      for (const { target, cards } of source.snapshots) {
+        const original = paths.has(target.endsWith(".md") ? target : target + ".md")
+          || app.metadataCache.getFirstLinkpathDest?.(target, filePath) instanceof TFile;
+        const newCardsAllowed = !original && !newerSnapshots.has(target);
+        newerSnapshots.add(target);
+        for (const card of cards) {
+          // Existing grades belong to their file; a new card belongs to the original journal.
+          if (!newCardsAllowed && !srsData[filePath + "#" + cardHash(card.front)]) continue;
+          if (!byFront.has(card.front)) byFront.set(card.front, card);
+        }
+      }
+      flashcards = [...byFront.values()];
+    }
 
     if (flashcards.length > 0) {
       // 按行建卡
@@ -205,7 +334,7 @@ export async function buildReviewQueue(
             file,
             filePath,
             title: file.basename,
-            stage: fm.stage,
+            stage: stage || "闪卡",
             cardType: "flashcard",
             frontContent: fc.front,
             backContent: fc.back,
@@ -213,8 +342,9 @@ export async function buildReviewQueue(
           });
         }
       }
-    } else {
-      // 无闪卡分隔符 — 按文件建卡（向后兼容）
+    }
+    // Retain an old whole-note rating even when the note now also contains flashcards.
+    if (preview !== undefined && (srsData[filePath] || !flashcards.length)) {
       let review = srsData[filePath];
       if (!review) {
         review = {
@@ -227,15 +357,14 @@ export async function buildReviewQueue(
         };
       }
       if (isDue(review)) {
-        const firstSection = body.split("\n## ")[0];
         queue.push({
           cardId: filePath,
           file,
           filePath,
           title: file.basename,
-          stage: fm.stage,
+          stage: stage || "复习",
           cardType: "file",
-          frontContent: firstSection,
+          frontContent: preview,
           reviewData: review,
         });
       }

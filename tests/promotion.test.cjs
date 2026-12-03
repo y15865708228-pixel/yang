@@ -107,6 +107,35 @@ test("a 0.1.4 spark title containing unescaped quotes stays visible before metad
   assert.equal(source.content, content);
 });
 
+test("stagnation counts local calendar days since the last transition or later note edit; old cards stay intact", async () => {
+  const app = openVault();
+  const today = new Date();
+  function daysAgo(n) {
+    return new Date(today.getFullYear(), today.getMonth(), today.getDate() - n, 12);
+  }
+  function stamp(n) {
+    const d = daysAgo(n);
+    return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
+  }
+  const dates = { spark_status: "🔥孵化中", created: stamp(32), updated: stamp(1) };
+  const recent = await app.vault.create("Sparks/已推进.md", note(dates));
+  const edited = await app.vault.create("Sparks/补了正文.md", note({ ...dates, updated: stamp(10) }));
+  edited.stat.ctime = daysAgo(20).getTime();
+  edited.stat.mtime = daysAgo(2).getTime();
+  const imported = await app.vault.create("Sparks/刚导入.md", note({ ...dates, updated: "无日期" }));
+  imported.stat.mtime = imported.stat.ctime;
+  const [r, e, i] = await scanSparks(app, settings);
+  assert.deepEqual([r.staleDays, e.staleDays, i.staleDays], [1, 2, 32]);
+  imported.stat.mtime = imported.stat.ctime + 60_000;
+  assert.equal((await scanSparks(app, settings)).find(s => s.filePath === imported.path).staleDays, 0);
+  assert.equal(recent.content, note(dates));
+  await updateSparkStatus(app, recent.path, "🔥孵化中");
+  assert.equal(fieldsOf(recent).updated, stamp(1));
+  await updateSparkStatus(app, recent.path, "✅准备好");
+  assert.equal(fieldsOf(recent).updated, stamp(0));
+  assert.equal((await scanSparks(app, settings))[0].staleDays, 0);
+});
+
 test("promoting records the configured project once, even on simultaneous or stale clicks", async () => {
   const app = openVault();
   const source = await app.vault.create("Sparks/Plan.md", note({ title: "Plan", spark_status: "✅准备好", area: 'Work "A"' }));

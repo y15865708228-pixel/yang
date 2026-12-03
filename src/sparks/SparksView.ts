@@ -1,3 +1,5 @@
+import { openDailyNote } from "../daily/daily-note";
+import { journalTasks } from "../daily/tasks";
 import { ItemView, WorkspaceLeaf, Menu, Notice, TFile, normalizePath, MarkdownView } from "obsidian";
 import type { Spark, SparkStatus, ParaWavesSettings, PenseaPlugin } from "../types";
 import { scanSparks, isStale, promoteSpark, updateSparkStatus } from "./spark-engine";
@@ -230,7 +232,7 @@ export class SparksView extends ItemView {
 
   private checkVaultInitialized(): boolean {
     const required = [this.settings.inboxPath, this.settings.projectsPath, this.settings.sparksPath, this.settings.dailyPath];
-    return required.every((p) => !!this.app.vault.getAbstractFileByPath(p));
+    return required.every((p) => !!this.app.vault.getAbstractFileByPath(normalizePath(p)));
   }
 
   // ─── 今日概览（月历卡片）───
@@ -264,7 +266,7 @@ export class SparksView extends ItemView {
     const daysInMonth = new Date(year, month + 1, 0).getDate();
 
     const dailyFiles = new Set<string>();
-    const folder = this.app.vault.getAbstractFileByPath(this.settings.dailyPath);
+    const folder = this.app.vault.getAbstractFileByPath(normalizePath(this.settings.dailyPath));
     if (folder && (folder as any).children) {
       for (const c of (folder as any).children) {
         if (c.extension === "md" && c.name.startsWith(`${year}-${String(month + 1).padStart(2, "0")}`)) {
@@ -299,15 +301,7 @@ export class SparksView extends ItemView {
       cell.createDiv({ cls: "pw-cal-num", text: String(d) });
       if (hasNote && !isToday) cell.createDiv({ cls: "pw-cal-dot" });
 
-      const dailyPath = normalizePath(`${this.settings.dailyPath}/${ds}.md`);
-      cell.addEventListener("click", () => {
-        const file = this.app.vault.getAbstractFileByPath(dailyPath);
-        if (file && file instanceof TFile) {
-          this.app.workspace.openLinkText(dailyPath, "", false);
-        } else {
-          this.createDailyNote(dailyPath, ds);
-        }
-      });
+      cell.addEventListener("click", () => this.createDailyNote(ds));
     }
 
     // ─── 今日任务 ───
@@ -344,12 +338,10 @@ export class SparksView extends ItemView {
     }
   }
 
-  private async createDailyNote(path: string, ds: string) {
+  private async createDailyNote(ds: string) {
     this.busy = true; // Block kanban refresh during creation
     try {
-      const template = await this.plugin.generateDailyTemplate(ds);
-      await this.app.vault.create(path, template);
-      await this.app.workspace.openLinkText(path, "", false);
+      await openDailyNote(this.app, this.settings, ds);
     } catch (e) {
       new Notice(`创建日记失败: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -513,14 +505,7 @@ export class SparksView extends ItemView {
   }
 
   private extractTasks(content: string): { text: string; done: boolean }[] {
-    const tasks: { text: string; done: boolean }[] = [];
-    for (const line of content.split("\n")) {
-      const match = line.match(/^- \[([ xX])\]\s*(.+)/);
-      if (match) {
-        tasks.push({ done: match[1] !== " ", text: match[2].trim() });
-      }
-    }
-    return tasks;
+    return journalTasks(content);
   }
 
   // ─── 每日宣言 ───
@@ -665,7 +650,7 @@ export class SparksView extends ItemView {
   private async createSpark(text: string): Promise<boolean> {
     const title = text.replace(/[/\\?%*:|"<>]/g, "-").substring(0, 50);
     const path = normalizePath(`${this.settings.sparksPath}/${title}.md`);
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localDateStr(new Date());
 
     if (this.app.vault.getAbstractFileByPath(path)) {
       new Notice("同名灵感已存在");

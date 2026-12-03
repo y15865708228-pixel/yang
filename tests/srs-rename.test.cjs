@@ -16,6 +16,8 @@ class TFile {
 const obsidian = {
   Plugin: class {}, PluginSettingTab: class {}, ItemView: class {}, Modal: class {},
   FuzzySuggestModal: class {}, Notice: class {}, TFile, TFolder, addIcon() {},
+  normalizePath: path.posix.normalize,
+  parseYaml: text => ({stage: /^stage:\s*(.+)$/m.exec(text)?.[1], type: /^type:\s*(.+)$/m.exec(text)?.[1]}),
 };
 const bundle = buildSync({
   stdin: {
@@ -24,6 +26,7 @@ const bundle = buildSync({
       export { default as Plugin } from "./src/main";
       export * from "./src/srs/review-scheduler";
       export { ReviewModal } from "./src/srs/review-modal";
+      export { archiveMonthlyDaily } from "./src/daily/monthly-archiver";
     `,
   },
   write: false, bundle: true, format: "cjs", platform: "node", external: ["obsidian"],
@@ -32,7 +35,7 @@ const entry = { exports: {} };
 compileFunction(bundle.outputFiles[0].text, ["module", "exports", "require"])(
   entry, entry.exports, name => name === "obsidian" ? obsidian : require(name),
 );
-const { Plugin, ReviewModal, getSRSData, buildReviewQueue, applyReview } = entry.exports;
+const { Plugin, ReviewModal, getSRSData, buildReviewQueue, applyReview, invalidateReviewSource } = entry.exports;
 
 async function openVault(data, notes = []) {
   let stored = structuredClone(data);
@@ -48,7 +51,7 @@ async function openVault(data, notes = []) {
       cachedRead: async file => file.content,
     },
     metadataCache: { getFileCache: () => ({ frontmatter: { stage: "学习" } }) },
-    workspace: { on() {} },
+    workspace: { on() {}, onLayoutReady(callback) { callback(); } },
   };
   for (const method of ["registerView", "registerEvent", "addCommand", "addSettingTab", "addRibbonIcon"]) {
     plugin[method] = () => {};
@@ -147,7 +150,7 @@ test("an ungraded note reusing a deleted note's path starts with its own empty h
   const destination = "已删除的笔记.md";
   const stale = review(destination);
   const file = new TFile("未评分.md");
-  file.content = "---\nstage: 学习\n---\n整篇复习";
+  file.content = "---\nstage: 复习\n---\n整篇复习";
   const vault = await openVault({ srsData: { [destination]: stale } }, [file]);
   vault.rename(file, destination);
   const [card] = await vault.queue();
@@ -216,4 +219,132 @@ test("a read overtaken by a queued rename re-reads the committed review paths", 
   vault.rename(file, "after.md");
   resume();
   assert.deepEqual(await pending, { [file.path]: review(file.path) });
+});
+
+test("only explicit whole-note review, flashcards, and earlier grades enter review", async () => {
+  const notes = [
+    ["项目.md", "---\nstage: 规划\n---\n尚未开始"],
+    ["带代码的项目.md", "---\nstage: 规划\n---\n\n    std::vector<int> example;"],
+    ["灵感.md", "---\nstage: 待孵化\n---\n记录"],
+    ["资料.md", "普通正文"],
+    ["复习.md", "---\nstage: 复习\n---\n整篇"],
+    ["Templates/卡片模板.md", "问::答"],
+    ["Templates-v2/卡片.md", "无阶段问题::我的答案\n---\n余下内容"],
+    ["历史.md", "保留整篇评级\n\n后来加的问题::答案"],
+  ].map(([name, content]) => Object.assign(new TFile(name), { content }));
+  const old = review("历史.md", { nextReview: "2000-01-01" });
+  const vault = await openVault({ srsData: { "历史.md": old } }, notes);
+  const result = await vault.queue();
+  assert.deepEqual(result.map(c => [c.filePath, c.cardType]), [
+    ["复习.md", "file"], ["Templates-v2/卡片.md", "flashcard"], ["历史.md", "flashcard"], ["历史.md", "file"],
+  ]);
+  assert.deepEqual(result.at(-1).reviewData, old);
+  assert.deepEqual(await getSRSData(vault.plugin), { "历史.md": old });
+});
+
+test("review ignores fenced examples and comments; barriers never connect a question to an answer", async () => {
+  const file = new TFile("无阶段.md");
+  file.content = [
+    "~~~cpp", "std::vector<int>", "~~~",
+    "    indented::code example",
+    "````js", "```", "短围栏里::仍是示例", "````",
+    "> ~~~~", "> 引用代码::示范", "> ~~~~",
+    "%%", "注释::示范", "%%",
+    "%% 注释问题::答案 %%",
+    "正文 %% 行内::示例 %%",
+    "笔记 <!--", "HTML 注释::示例", "-->",
+    "只有行内代码 `std::vector`",
+    "", "隔开的问题", "?", "~~~", "代码作答", "~~~", "围栏以外", "",
+    "被隔开的问题", "<!-- 注释 -->", "?", "不能拼成答案", "",
+    "正确的问题::答案", "", "多行正面", "?", "可见的回答",
+    "```", "后续代码", "```", "其他正文", "",
+    "解释 `a::b`::明确的答案",
+  ].join("\n");
+  const prior = review(file.path, { nextReview: "2000-01-01", repetitions: 8 });
+  const queueWithoutHistory = await (await openVault({}, [file])).queue();
+  const valid = queueWithoutHistory[0];
+  assert.deepEqual(queueWithoutHistory.map(c => [c.frontContent, c.backContent]), [
+    ["正确的问题", "答案"], ["多行正面", "可见的回答"], ["解释 `a::b`", "明确的答案"],
+  ]);
+  const legacyId = Array.from("正确的问题").reduce((h, ch) => ((h << 5) - h + ch.charCodeAt(0)) | 0, 0);
+  assert.equal(valid.cardId, file.path + "#" + Math.abs(legacyId).toString(36));
+  const previouslyGraded = await openVault({ srsData: { [valid.cardId]: prior } }, [file]);
+  assert.deepEqual((await previouslyGraded.queue())[0].reviewData, prior);
+});
+
+test("Feynman and review notes with an unchanged template prompt can review the whole note", async () => {
+  const make = (name, content) => Object.assign(new TFile(name), { content });
+  const notes = [
+    make("费曼笔记.md", "---\nstage: 费曼\n---\n给新同事的一段解释\n\n问题::答案"),
+    make("复习笔记.md", "---\nstage: 复习\n---\n整篇课程\n\n问题::答案"),
+    make("笔记.md", "问题::答案\n问题::自己的解释"),
+    make("灵感.md", "---\nstage: 孵化中\n---\n问题::答案"),
+    make("准备立项.md", "---\nstage: 准备好\n---\n问题::答案"),
+    make("教材/模板/子目录/费曼.md", "---\nstage: 费曼\n---\n问::不能出来"),
+    make("教材/模板参考/费曼.md", "自己的问题::自己的回答"),
+  ];
+  const next = await openVault({ templatesPath: "教材\\/模板\\" }, notes);
+  const cards = await next.queue();
+  assert.deepEqual(cards.map(c => [c.filePath, c.cardType]), [
+    ["费曼笔记.md", "file"], ["复习笔记.md", "file"], ["笔记.md", "flashcard"], ["教材/模板参考/费曼.md", "flashcard"],
+  ]);
+  assert.equal(cards[2].backContent, "自己的解释");
+  assert.equal(next.writes(), 0);
+});
+
+test("archived copies add no new cards; handwritten questions, old grades and the last orphan snapshot stay usable", async () => {
+  const now = new Date();
+  const lastMonth = new Date(now.getFullYear(), now.getMonth(), 0);
+  const month = lastMonth.getFullYear() + "-" + String(lastMonth.getMonth() + 1).padStart(2, "0");
+  const journal = Object.assign(new TFile("Daily/" + month + "-01.md"), { content: "日记问题::初稿" });
+  const monthly = Object.assign(new TFile("4-Archive/Daily/" + month + ".md"), {
+    content: "---\ntype: 月度汇总\n---\n\n手写问题::我的回答\n",
+  });
+  const notes = [journal, monthly];
+  const session = await openVault({}, notes);
+  const { app, settings } = session.plugin;
+  const folders = [new TFolder("Daily", [journal]), new TFolder("4-Archive/Daily", [monthly])];
+  Object.assign(app.vault, {
+    getAbstractFileByPath: key => [...notes, ...folders].find(f => f.path === key),
+    read: async file => file.content,
+    process: async (file, fn) => { file.content = fn(file.content); },
+  });
+  await entry.exports.archiveMonthlyDaily(app, settings);
+  journal.content = "日记问题::定稿";
+  await entry.exports.archiveMonthlyDaily(app, settings);
+  assert.equal(monthly.content.match(/pensea:daily-end/g).length, 2);
+  const cards = () => session.queue().then(q => q.map(c => [c.filePath, c.frontContent, c.backContent]));
+  assert.deepEqual(await cards(), [[journal.path, "日记问题", "定稿"], [monthly.path, "手写问题", "我的回答"]]);
+
+  notes.shift();
+  const orphans = await session.queue();
+  assert.deepEqual(orphans.map(c => [c.frontContent, c.backContent]), [["手写问题", "我的回答"], ["日记问题", "定稿"]]);
+  const old = review(monthly.path, { nextReview: "2000-01-01" });
+  const rated = await openVault({ srsData: { [orphans[1].cardId]: old } }, [journal, monthly]);
+  const due = (await rated.queue()).find(c => c.cardId === orphans[1].cardId);
+  assert.deepEqual(due.reviewData, old);
+  journal.content = "改过题面::新答案";
+  await entry.exports.archiveMonthlyDaily(app, settings);
+  const withoutOldGrades = (await session.queue()).map(c => [c.frontContent, c.backContent]);
+  assert.deepEqual(withoutOldGrades, [["手写问题", "我的回答"], ["改过题面", "新答案"]]);
+  const older = (await rated.queue()).filter(c => c.cardId === orphans[1].cardId);
+  assert.equal(older.length, 1);
+  assert.equal(older[0].backContent, "定稿");
+  assert.deepEqual(older[0].reviewData, old);
+  assert.equal(rated.writes(), 0);
+});
+
+test("the dashboard can rescan changed notes independently while reusing parsed Markdown and fresh ratings", async () => {
+  const a = Object.assign(new TFile("A.md"), { content: "甲::一", stat: { mtime: 20, size: 8 } });
+  const b = Object.assign(new TFile("B.md"), { content: "乙::二", stat: { mtime: 20, size: 8 } });
+  const vault = await openVault({}, [a, b]), reads = [];
+  vault.plugin.app.vault.cachedRead = async file => { reads.push(file.path); return file.content; };
+  const [first] = await vault.queue();
+  await applyReview(vault.plugin, first.cardId, a.path, 3);
+  assert.deepEqual((await vault.queue()).map(c => c.filePath), [b.path]);
+  assert.deepEqual(reads, [a.path, b.path]);
+  b.content = "丙::三"; // Same size and timestamp as the previous content.
+  invalidateReviewSource(b);
+  assert.deepEqual((await vault.queue()).map(c => c.frontContent), ["丙"]);
+  assert.deepEqual(reads, [a.path, b.path, b.path]);
 });

@@ -2,11 +2,12 @@ import { MarkdownView, Notice, Plugin, WorkspaceLeaf, normalizePath, TFile, addI
 import { DEFAULT_SETTINGS } from "./types";
 import type { ParaWavesSettings } from "./types";
 import { ParaWavesSettingTab } from "./settings";
-import { scaffoldVault } from "./init/scaffolder";
+import { moveScaffoldRecords, scaffoldVault } from "./init/scaffolder";
+import { fillNewDailyNote, generateDailyTemplate, localDateStr, openDailyNote } from "./daily/daily-note";
 import { createProvider } from "./llm/provider";
 import type { LLMProvider } from "./llm/provider";
 import { SPARKS_VIEW_TYPE, SparksView } from "./sparks/SparksView";
-import { getSRSData, buildReviewQueue, createReviewRenameHandler } from "./srs/review-scheduler";
+import { getSRSData, buildReviewQueue, createReviewRenameHandler, invalidateReviewSource } from "./srs/review-scheduler";
 import { ReviewModal } from "./srs/review-modal";
 import { PENSEA_ICON_SMALL } from "./utils/plugin-icon";
 import { processInbox } from "./wiki/ingest";
@@ -40,7 +41,18 @@ export default class ParaWavesPlugin extends Plugin {
     this.addCommand({
       id: "init-vault",
       name: "初始化 Vault 结构",
-      callback: () => scaffoldVault(this.app, this.settings),
+      callback: async () => {
+        try { await scaffoldVault(this.app, this.settings, this); }
+        catch (error) { new Notice("初始化未完成：" + (error instanceof Error ? error.message : String(error))); }
+      },
+    });
+
+    this.addCommand({
+      id: "open-today", name: "打开今天的日记",
+      callback: async () => {
+        try { await openDailyNote(this.app, this.settings, localDateStr(new Date())); }
+        catch (error) { new Notice("打开日记失败：" + (error instanceof Error ? error.message : String(error))); }
+      },
     });
 
     // Phase 2: 测试 LLM
@@ -335,6 +347,7 @@ export default class ParaWavesPlugin extends Plugin {
       if (this.llmProvider && isWikiFile(file.path, this.settings.wikiPath)) debouncedEmbedding();
     }));
     this.registerEvent(this.app.vault.on("modify", (file) => {
+      if (file instanceof TFile) invalidateReviewSource(file);
       if (this.llmProvider && isWikiFile(file.path, this.settings.wikiPath)) debouncedEmbedding();
     }));
 
@@ -344,32 +357,19 @@ export default class ParaWavesPlugin extends Plugin {
       void moveReviewHistory(file, oldPath).catch(error => {
         new Notice(`复习进度迁移失败（${oldPath} → ${newPath}）：${error instanceof Error ? error.message : error}`);
       });
+      void moveScaffoldRecords(this.app, this.settings, this, file, oldPath).catch(error => {
+        new Notice(`初始化文件记录迁移失败（${oldPath} → ${newPath}）：${error instanceof Error ? error.message : error}`);
+      });
     }));
 
-    // 点击日记中的前一天/后一天链接时，自动用模板填充空白的日记
-    this.registerEvent(this.app.vault.on("create", async (file) => {
-      if (!(file instanceof TFile) || file.extension !== "md") return;
-      const ds = file.basename;
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) return;
-
-      const content = await this.app.vault.read(file);
-      if (content.trim() !== "") return;
-
-      // 如果文件不在 Daily 目录下，移过去
-      let targetFile = file;
-      const dailyDir = this.settings.dailyPath;
-      if (!file.path.startsWith(dailyDir + "/")) {
-        const newPath = normalizePath(`${dailyDir}/${file.name}`);
-        if (!this.app.vault.getAbstractFileByPath(newPath)) {
-          await this.app.fileManager.renameFile(file, newPath);
-          targetFile = this.app.vault.getAbstractFileByPath(newPath) as TFile;
-        }
-      }
-      if (!targetFile) return;
-
-      const template = await this.generateDailyTemplate(ds);
-      await this.app.vault.modify(targetFile, template);
-    }));
+    // Obsidian also announces files while indexing the vault on startup.
+    this.app.workspace.onLayoutReady(() => {
+      this.registerEvent(this.app.vault.on("create", async file => {
+        if (!(file instanceof TFile) || file.extension !== "md") return;
+        try { await fillNewDailyNote(this.app, this.settings, file); }
+        catch (error) { new Notice("日记模板未填充：" + (error instanceof Error ? error.message : String(error))); }
+      }));
+    });
 
     // 自动智能命名：文件修改时，如果是默认名且有足够内容，自动生成标题
     const autoTitledFiles = new Set<string>();
@@ -425,10 +425,10 @@ export default class ParaWavesPlugin extends Plugin {
     return data;
   }
 
-  updatePluginData(update: (data: Record<string, unknown>) => void | false): Promise<void> {
+  updatePluginData(update: (data: Record<string, unknown>) => void | false | Promise<void | false>): Promise<void> {
     const write = this.dataWrite.then(async () => {
       const data = (await this.loadData()) ?? {};
-      if (update(data) !== false) await this.saveData(data);
+      if (await update(data) !== false) await this.saveData(data);
     });
     // 调用方收到本次错误，后续写入仍可继续。
     this.dataWrite = write.catch(() => {});
@@ -452,56 +452,7 @@ export default class ParaWavesPlugin extends Plugin {
     }
   }
 
-  async generateDailyTemplate(ds: string): Promise<string> {
-    const [year, month, day] = ds.split("-").map(Number);
-    const today = new Date(year, month - 1, day);
-
-    const yesterday = new Date(today);
-    yesterday.setDate(yesterday.getDate() - 1);
-    const yd = localDateStr(yesterday);
-
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    const td = localDateStr(tomorrow);
-
-    // 迁移昨天的未完成任务
-    let migratedTasks = "";
-    const yesterdayPath = normalizePath(`${this.settings.dailyPath}/${yd}.md`);
-    const yesterdayFile = this.app.vault.getAbstractFileByPath(yesterdayPath);
-    if (yesterdayFile && yesterdayFile instanceof TFile) {
-      const content = await this.app.vault.cachedRead(yesterdayFile);
-      for (const line of content.split("\n")) {
-        const match = line.match(/^- \[ \]\s*(.+)/);
-        if (match && match[1].trim()) {
-          migratedTasks += `- [ ] ${match[1].trim()}\n`;
-        }
-      }
-    }
-
-    return [
-      "---",
-      "type: 日记",
-      `date: ${ds}`,
-      'weather: ""',
-      'mood: ""',
-      "tags:",
-      "  - 日记",
-      `created: ${ds}`,
-      "---",
-      "",
-      `<< [[${yd}]] | [[${td}]] >>`,
-      "",
-      "## Tasks",
-      "",
-      migratedTasks + "- [ ] ",
-      "",
-      "## Log",
-      "",
-      "",
-    ].join("\n");
+  generateDailyTemplate(ds: string): Promise<string> {
+    return generateDailyTemplate(this.app, this.settings, ds);
   }
-}
-
-function localDateStr(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }

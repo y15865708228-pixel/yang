@@ -1,18 +1,8 @@
-import { App, Notice, TFile, TFolder, normalizePath } from "obsidian";
-import type { ParaWavesSettings } from "../types";
-
-// PARA 目录结构（通用，不绑定具体业务）
-const PARA_DIRS = [
-  "0-Inbox",
-  "1-Projects",
-  "2-Areas",
-  "3-Resources/LLM-Wiki",
-  "4-Archive",
-  "Tasks",
-  "Sparks",
-  "Daily",
-  "Templates",
-];
+import { App, Notice, TAbstractFile, TFile, TFolder, normalizePath } from "obsidian";
+import { DEFAULT_SETTINGS } from "../types";
+import type { ParaWavesSettings, PenseaPlugin } from "../types";
+import { defaultJournalTemplates, ensureFolder, legacyJournalTemplates, normalizedStock, readNote, vaultPath } from "./templates";
+import type { JournalTemplateName } from "./templates";
 
 // ─── 模板内容 ───
 
@@ -239,72 +229,8 @@ created: {{date}}
 - [ ] 
 `,
 
-  "Templates/每周回顾.md": `---
-type: 每周回顾
-week: "{{date:GGGG-WW}}"
-date: {{date}}
-tags:
-  - 周回顾
-created: {{date}}
----
-
-## 本周完成
-
-- 
-
-***
-
-> [!abstract] 本周学到
-> 
-
-***
-
-## Sparks 变化
-
-| 灵感 | 之前 | 现在 | 决定 |
-|:-----|:-----|:-----|:-----|
-|      |      |      |      |
-
-***
-
-**下周重点**
-1. 
-2. 
-
-***
-
-| 精力 | 情绪 | 备注 |
-|:----:|:----:|:-----|
-| /10  | /10  |      |
-`,
-
-  "Templates/日记.md": `---
-type: 日记
-date: {{date}}
-weather: ""
-mood: ""
-tags:
-  - 日记
-created: {{date}}
----
-
-**今日三件事**
-- [ ] 
-- [ ] 
-- [ ] 
-
-***
-
-## 记录
-
-***
-
-> [!quote] 感恩
-> 
-
-**明日**
-- 
-`,
+  "Templates/每周回顾.md": defaultJournalTemplates["每周回顾"],
+  "Templates/日记.md": defaultJournalTemplates["日记"],
 
   "Templates/网页剪藏.md": `---
 type: 网页剪藏
@@ -665,80 +591,156 @@ Vault 初始化完成。
 
 // ─── 执行初始化 ───
 
-export async function scaffoldVault(app: App, settings: ParaWavesSettings): Promise<void> {
+type NoteSpec = { path: string; content: string; original: string };
+
+function scaffoldNotes(settings: ParaWavesSettings): NoteSpec[] {
+  const specs = Object.entries(TEMPLATES).map(([key, content]) => {
+    const name = key.slice("Templates/".length, -3);
+    const original = Object.prototype.hasOwnProperty.call(legacyJournalTemplates, name)
+      ? legacyJournalTemplates[name as JournalTemplateName] : content;
+    return { path: vaultPath(settings.templatesPath, name + ".md"), content, original };
+  });
+  const homeLinks = [
+    ["0-Inbox", settings.inboxPath], ["1-Projects", settings.projectsPath],
+    ["2-Areas", settings.areasPath], ["3-Resources", settings.resourcesPath],
+    ["Tasks", settings.tasksPath], ["Sparks/Sparks MOC", vaultPath(settings.sparksPath, "Sparks MOC")],
+    ["Daily", settings.dailyPath],
+  ];
+  const home = HOME_MD.replace(/\[\[([^\]]+)\]\]/g, (link, key) => {
+    const target = homeLinks.find(([old]) => old === key)?.[1];
+    return target ? "[[" + normalizePath(target) + "]]" : link;
+  });
+  for (const [path, content, original] of [
+    ["Home.md", home, HOME_MD],
+    [vaultPath(settings.resourcesPath, "Pensea 使用手册.md"), GUIDE_MD, GUIDE_MD],
+    [vaultPath(settings.sparksPath, "Sparks MOC.md"), SPARKS_MOC, SPARKS_MOC],
+    [vaultPath(settings.tasksPath, "Tasks.md"), TASKS_BOARD, TASKS_BOARD],
+    [vaultPath(settings.wikiPath, "index.md"), INDEX_MD, INDEX_MD],
+    [vaultPath(settings.wikiPath, "log.md"), LOG_MD, LOG_MD],
+  ]) specs.push({ path, content, original });
+  return specs;
+}
+
+function stockSignature(text: string): string {
+  return normalizedStock(text)
+    .replace(/^(created|updated): \d{4}-\d{2}-\d{2}$/gm, "$1: <date>")
+    .replace(/^## \[\d{4}-\d{2}-\d{2}\] Pensea 初始化$/m, "## [<date>] Pensea 初始化");
+}
+
+interface ScaffoldRecord { ctime: number }
+type ScaffoldFiles = Record<string, ScaffoldRecord>;
+
+// Full factory texts from 0.1.3 (f52b77c) and 0.1.4 (75f8b18), normalized by stockSignature.
+const historicalSignatures = new Map<string, string[]>([
+  [GUIDE_MD, ["17975078bd47a25f1f41af2f1aab6637d143f07c0513e11ebfffec8f37503e56",
+    "cb6dca13ca57c44a8dca15adb9002034f97edbbc523472e66bf4d89644551bd3"]],
+  [SPARKS_MOC, ["be93ad6fbe3404c757b31443c716302204f2ded26a0655590561bf2ad3b55298"]],
+]);
+
+async function matchesStock(text: string, original: string): Promise<boolean> {
+  const normalized = stockSignature(text);
+  if (normalized === stockSignature(original)) return true;
+  const historic = historicalSignatures.get(original);
+  if (!historic) return false;
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(normalized));
+  const hex = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+  return historic.includes(hex);
+}
+
+function stockNotesByPath(settings: ParaWavesSettings): Map<string, string> {
+  const candidates = new Map<string, string>();
+  for (const config of [DEFAULT_SETTINGS, { ...DEFAULT_SETTINGS, ...settings }]) {
+    for (const spec of scaffoldNotes(config)) candidates.set(spec.path, spec.original);
+  }
+  return candidates;
+}
+
+export function moveScaffoldRecords(
+  app: App, settings: ParaWavesSettings, plugin: Pick<PenseaPlugin, "updatePluginData">,
+  entry: TAbstractFile, oldPath: string
+): Promise<void> {
+  if (entry.path === oldPath) return Promise.resolve();
+  const moves: {file: TFile; from: string; to: string}[] = [];
+  function collect(item: TAbstractFile, from: string, to: string) {
+    if (item instanceof TFolder) {
+      for (const child of item.children) collect(child, from + "/" + child.name, to + "/" + child.name);
+    } else if (item instanceof TFile && item.extension === "md") {
+      moves.push({ file: item, from, to });
+    }
+  }
+  collect(entry, oldPath, entry.path);
+  if (!moves.length) return Promise.resolve();
+  // Enter the data queue synchronously, before the next rename or weekly report can read it.
+  return plugin.updatePluginData(async data => {
+    const records = (data.scaffoldFiles ?? {}) as ScaffoldFiles;
+    let originals: Map<string, string> | undefined;
+    let changed = false;
+    for (const { file, from, to } of moves) {
+      if (records[to]?.ctime === file.stat.ctime && !records[from]) continue; // repeated folder/child event
+      const old = records[from];
+      let tracked = old?.ctime === file.stat.ctime;
+      if (!old) {
+        originals ??= stockNotesByPath(settings);
+        const original = originals.get(from);
+        if (original) tracked = await matchesStock(await readNote(app, file), original);
+      }
+      if (old) { delete records[from]; changed = true; }
+      if (tracked) {
+        records[to] = { ctime: file.stat.ctime };
+        changed = true;
+      }
+    }
+    if (!changed) return false;
+    data.scaffoldFiles = records;
+  });
+}
+
+export async function getScaffoldNotePaths(
+  app: App, settings: ParaWavesSettings, plugin: Pick<PenseaPlugin, "readPluginData">
+): Promise<Set<string>> {
+  const records = (await plugin.readPluginData())?.scaffoldFiles as ScaffoldFiles | undefined;
+  const result = new Set<string>();
+  for (const [path, record] of Object.entries(records ?? {})) {
+    const file = app.vault.getAbstractFileByPath(path);
+    if (file instanceof TFile && file.stat.ctime === record?.ctime) result.add(path);
+  }
+  // Older initializers used standard directories except for the configurable Wiki. Match both
+  // path and full factory text so an author's unrelated Home.md or template remains countable.
+  for (const [path, original] of stockNotesByPath(settings)) {
+    if (result.has(path)) continue;
+    const file = app.vault.getAbstractFileByPath(path);
+    if (file instanceof TFile && await matchesStock(await readNote(app, file), original)) result.add(path);
+  }
+  return result;
+}
+
+export async function scaffoldVault(app: App, settings: ParaWavesSettings, plugin: PenseaPlugin): Promise<void> {
   const { vault } = app;
-  let created = 0;
+  const dirs = [settings.inboxPath, settings.projectsPath, settings.areasPath, settings.resourcesPath,
+    settings.archivePath, settings.tasksPath, settings.sparksPath, settings.dailyPath, settings.templatesPath, settings.wikiPath];
+  for (const dir of dirs) await ensureFolder(app, dir);
+
+  const created: ScaffoldFiles = {};
   let skipped = 0;
-
-  // 1. 创建目录
-  for (const dir of PARA_DIRS) {
-    const path = normalizePath(dir);
-    if (!vault.getAbstractFileByPath(path)) {
-      await vault.createFolder(path);
-      created++;
-    } else {
-      skipped++;
+  try {
+    for (const spec of scaffoldNotes(settings)) {
+      const existing = vault.getAbstractFileByPath(spec.path);
+      if (existing instanceof TFile) { skipped++; continue; }
+      if (existing) throw new Error("初始化文件路径被目录占用：" + spec.path);
+      try {
+        const file = await vault.create(spec.path, spec.content);
+        created[file.path] = { ctime: file.stat.ctime };
+      } catch (error) {
+        if (!(vault.getAbstractFileByPath(spec.path) instanceof TFile)) throw error;
+        skipped++;
+      }
+    }
+  } finally {
+    if (Object.keys(created).length) {
+      await plugin.updatePluginData(data => {
+        data.scaffoldFiles = { ...(data.scaffoldFiles as ScaffoldFiles), ...created };
+      });
     }
   }
-
-  // 2. 创建模板文件
-  for (const [path, content] of Object.entries(TEMPLATES)) {
-    const np = normalizePath(path);
-    if (!vault.getAbstractFileByPath(np)) {
-      await vault.create(np, content);
-      created++;
-    } else {
-      skipped++;
-    }
-  }
-
-  // 3. 创建 Home.md
-  const homePath = normalizePath("Home.md");
-  if (!vault.getAbstractFileByPath(homePath)) {
-    await vault.create(homePath, HOME_MD);
-    created++;
-  } else {
-    skipped++;
-  }
-
-  // 4. 创建使用手册
-  const guidePath = normalizePath("3-Resources/Pensea 使用手册.md");
-  if (!vault.getAbstractFileByPath(guidePath)) {
-    await vault.create(guidePath, GUIDE_MD);
-    created++;
-  } else {
-    skipped++;
-  }
-
-  // 5. 创建 Sparks MOC
-  const sparksPath = normalizePath("Sparks/Sparks MOC.md");
-  if (!vault.getAbstractFileByPath(sparksPath)) {
-    await vault.create(sparksPath, SPARKS_MOC);
-    created++;
-  } else {
-    skipped++;
-  }
-
-  // 5. 创建 Tasks
-  const tasksPath = normalizePath("Tasks/Tasks.md");
-  if (!vault.getAbstractFileByPath(tasksPath)) {
-    await vault.create(tasksPath, TASKS_BOARD);
-    created++;
-  } else {
-    skipped++;
-  }
-
-  // 6. 创建 LLM Wiki 初始文件
-  const indexPath = normalizePath(`${settings.wikiPath}/index.md`);
-  if (!vault.getAbstractFileByPath(indexPath)) {
-    await vault.create(indexPath, INDEX_MD);
-    created++;
-  }
-  const logPath = normalizePath(`${settings.wikiPath}/log.md`);
-  if (!vault.getAbstractFileByPath(logPath)) {
-    await vault.create(logPath, LOG_MD);
-    created++;
-  }
-
-  new Notice(`Pensea 初始化完成！新建 ${created} 项，跳过 ${skipped} 项`);
+  new Notice("Pensea 初始化完成！新建 " + Object.keys(created).length + " 篇，保留已有 " + skipped + " 篇");
 }

@@ -21,6 +21,7 @@ const { outputFiles } = buildSync({
   write: false,
 });
 const obsidian = {
+  normalizePath: (value) => path.posix.normalize(value.replace(/\\/g, "/")),
   Plugin: class {}, PluginSettingTab: class {}, ItemView: class {},
   Modal: class {}, FuzzySuggestModal: class {},
 };

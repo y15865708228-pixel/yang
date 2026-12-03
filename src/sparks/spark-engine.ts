@@ -24,6 +24,7 @@ export async function scanSparks(app: App, settings: ParaWavesSettings): Promise
   if (!folder || !(folder instanceof TFolder)) return sparks;
 
   const files = recursivelyGetMarkdownFiles(folder);
+  const today = localDate(new Date());
 
   for (const file of files) {
     let fm: Record<string, any> | null = null;
@@ -43,9 +44,13 @@ export async function scanSparks(app: App, settings: ParaWavesSettings): Promise
     const status = sparkStatus(fm);
     if (!status) continue;
 
-    const created = fm.created ?? new Date(file.stat.ctime).toISOString().slice(0, 10);
-    const updated = fm.updated ?? created;
-    const staleDays = created ? daysSince(created) : 0;
+    const fileCreated = activityDate(new Date(file.stat.ctime));
+    const fileModified = activityDate(new Date(file.stat.mtime));
+    const created = activityDate(fm.created) ?? fileCreated ?? today;
+    let updated = activityDate(fm.updated) ?? created;
+    // Newly importing an old card gives it fresh filesystem timestamps. Keep its recorded date.
+    if (fileModified && file.stat.mtime > file.stat.ctime && fileModified > updated) updated = fileModified;
+    const staleDays = Math.max(0, (Date.parse(today) - Date.parse(updated)) / 86_400_000);
 
     sparks.push({
       filePath: file.path,
@@ -84,8 +89,9 @@ export async function updateSparkStatus(
   if (!file || !(file instanceof TFile)) return;
 
   await app.fileManager.processFrontMatter(file, (fm) => {
+    if (sparkStatus(fm) === newStatus) return;
     fm.spark_status = newStatus;
-    fm.updated = new Date().toISOString().slice(0, 10);
+    fm.updated = localDate(new Date());
     if (newStatus === "❌已放弃") fm.spark_abandoned_on = fm.updated;
   });
 }
@@ -97,7 +103,7 @@ export async function promoteSpark(app: App, settings: ParaWavesSettings, spark:
 
   const title = (spark.title || source.basename).replace(/[/\\?%*:|"<>]/g, "-");
   const projectPath = normalizePath(`${settings.projectsPath}/${title}.md`);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDate(new Date());
   let project = app.vault.getAbstractFileByPath(projectPath);
   if (!project) {
     const content = [
@@ -172,14 +178,17 @@ function recursivelyGetMarkdownFiles(folder: TFolder): TFile[] {
   return result;
 }
 
-function daysSince(dateStr: string): number {
-  try {
-    const d = new Date(dateStr);
-    const now = new Date();
-    return Math.floor((now.getTime() - d.getTime()) / (1000 * 60 * 60 * 24));
-  } catch {
-    return 0;
-  }
+function localDate(day: Date): string {
+  return [day.getFullYear(), String(day.getMonth() + 1).padStart(2, "0"), String(day.getDate()).padStart(2, "0")].join("-");
+}
+
+function activityDate(value: unknown): string | undefined {
+  if (value instanceof Date) return Number.isFinite(value.getTime()) ? localDate(value) : undefined;
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}(?:$|[T ])/i.test(value)) return;
+  const parsed = new Date(value);
+  if (!Number.isFinite(parsed.getTime())) return;
+  if (value.length === 10) return parsed.toISOString().startsWith(value + "T") ? value : undefined;
+  return localDate(parsed);
 }
 
 async function readFrontMatter(app: App, file: TFile, allowLegacyTitle = false): Promise<Record<string, any>> {
