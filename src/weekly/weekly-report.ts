@@ -1,8 +1,9 @@
 import { App, Notice, normalizePath, TFile } from "obsidian";
-import type { ParaWavesSettings, WeeklyStats, SparkStatus, PenseaPlugin } from "../types";
+import type { PenseaSettings, WeeklyStats, SparkStatus, PenseaPlugin } from "../types";
 import { scanSparks } from "../sparks/spark-engine";
 import { getSRSData } from "../srs/review-scheduler";
-import { isWikiFile } from "../wiki/wiki-path";
+import { isWikiContentPage } from "../wiki/wiki-path";
+import { reportIssueCount } from "../wiki/health-report";
 import { getScaffoldNotePaths } from "../init/scaffolder";
 import { ensureFolder, hasEditorConflict, hasTemplateSlot, readNote, readVaultTemplate, renderTemplate } from "../init/templates";
 import { journalTasks, taskTextSignature } from "../daily/tasks";
@@ -10,7 +11,7 @@ import { journalTasks, taskTextSignature } from "../daily/tasks";
 // 收集本周统计数据
 export async function collectWeeklyStats(
   app: App,
-  settings: ParaWavesSettings,
+  settings: PenseaSettings,
   plugin: PenseaPlugin,
   now = new Date()
 ): Promise<WeeklyStats> {
@@ -61,7 +62,7 @@ export async function collectWeeklyStats(
   }
 
   // 5. Wiki 页面总数
-  const wikiFiles = allFiles.filter((f) => isWikiFile(f.path, settings.wikiPath));
+  const wikiFiles = allFiles.filter((f) => isWikiContentPage(f.path, settings.wikiPath, settings.templatesPath));
   const wikiPagesTotal = wikiFiles.length;
 
   // 6. Lint 问题数（从最近的 lint-report 读取）
@@ -69,8 +70,7 @@ export async function collectWeeklyStats(
   const lintPath = normalizePath(`${settings.wikiPath}/lint-report.md`);
   const lintFile = app.vault.getAbstractFileByPath(lintPath);
   if (lintFile && lintFile instanceof TFile) {
-    const cache = app.metadataCache.getFileCache(lintFile);
-    lintIssues = Number(cache?.frontmatter?.issues_count ?? 0);
+    lintIssues = reportIssueCount(await app.vault.read(lintFile));
   }
 
   // 7. 本周未完成任务
@@ -92,7 +92,7 @@ export async function collectWeeklyStats(
 // 生成本周回顾笔记
 export async function generateWeeklyReport(
   app: App,
-  settings: ParaWavesSettings,
+  settings: PenseaSettings,
   stats: WeeklyStats
 ): Promise<string> {
   const today = localDateStr(new Date());
@@ -252,7 +252,7 @@ function explicitSource(task: JournalTask, days: Map<string, TaskOccurrence[]>) 
 
 async function collectPendingTasks(
   app: App,
-  settings: ParaWavesSettings,
+  settings: PenseaSettings,
   weekAgo: Date,
   now: Date
 ): Promise<{ text: string; from: string }[]> {

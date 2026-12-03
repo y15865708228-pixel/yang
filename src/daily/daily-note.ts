@@ -1,5 +1,5 @@
 import { App, TFile } from "obsidian";
-import type { ParaWavesSettings } from "../types";
+import type { PenseaSettings } from "../types";
 import { ensureFolder, hasEditorConflict, hasTemplateSlot, readNote, readVaultTemplate, renderTemplate, vaultPath } from "../init/templates";
 import { journalLines, journalTasks, taskTextSignature } from "./tasks";
 
@@ -40,7 +40,7 @@ function insertCarriedTasks(source: string, tasks: string): string {
   return lines.join("\n");
 }
 
-export async function generateDailyTemplate(app: App, settings: ParaWavesSettings, date: string): Promise<string> {
+export async function generateDailyTemplate(app: App, settings: PenseaSettings, date: string): Promise<string> {
   const day = parseDay(date);
   if (!day) throw new Error("无效的日记日期：" + date);
   const dir = settings.dailyPath;
@@ -69,7 +69,7 @@ export async function generateDailyTemplate(app: App, settings: ParaWavesSetting
 }
 
 /** Only a new, entirely empty date file immediately inside the configured journal directory is ours to fill. */
-export async function fillNewDailyNote(app: App, settings: ParaWavesSettings, file: TFile): Promise<void> {
+export async function fillNewDailyNote(app: App, settings: PenseaSettings, file: TFile): Promise<void> {
   const date = file.basename;
   const path = vaultPath(settings.dailyPath, date + ".md");
   if (file.path !== path || !parseDay(date) || await readNote(app, file) !== "") return;
@@ -87,7 +87,7 @@ export async function fillNewDailyNote(app: App, settings: ParaWavesSettings, fi
   }
 }
 
-export async function openDailyNote(app: App, settings: ParaWavesSettings, date: string): Promise<void> {
+export async function openDailyNote(app: App, settings: PenseaSettings, date: string): Promise<void> {
   if (!parseDay(date)) throw new Error("无效的日记日期：" + date);
   const path = vaultPath(settings.dailyPath, date + ".md");
   let file = app.vault.getAbstractFileByPath(path);

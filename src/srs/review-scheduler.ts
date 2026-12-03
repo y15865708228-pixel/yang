@@ -1,6 +1,6 @@
 import { parseYaml, TFile, TFolder } from "obsidian";
 import type { App, TAbstractFile } from "obsidian";
-import type { ParaWavesSettings, ReviewData, ReviewCard, PenseaPlugin } from "../types";
+import type { PenseaSettings, ReviewData, ReviewCard, PenseaPlugin } from "../types";
 import { sm2, isDue } from "./sm2";
 import { firstAuthoredParagraph } from "../utils/note-body";
 
@@ -287,7 +287,7 @@ function parseReviewSource(content: string, hasWholeNoteHistory: boolean): Revie
 
 export async function buildReviewQueue(
   app: App,
-  settings: ParaWavesSettings,
+  settings: PenseaSettings,
   srsData: Record<string, ReviewData>
 ): Promise<ReviewCard[]> {
   const queue: ReviewCard[] = [];

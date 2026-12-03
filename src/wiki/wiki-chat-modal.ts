@@ -1,119 +1,102 @@
-import { App, Modal } from "obsidian";
-import type { ParaWavesSettings } from "../types";
+import { App, Modal, Notice } from "obsidian";
+import type { PenseaPlugin } from "../types";
 import type { LLMProvider } from "../llm/provider";
-import { queryWiki, saveQueryAsWiki } from "./query";
+import { pageCurrent } from "./local-search";
+import { queryWiki, saveQueryAsWiki, wikiAnswerParts, WikiTurn } from "./query";
 
 export class WikiChatModal extends Modal {
-  private provider: LLMProvider;
-  private settings: ParaWavesSettings;
-  private messages: { role: string; content: string }[] = [];
+  private turns: WikiTurn[] = [];
+  private session = 0;
 
-  constructor(app: App, settings: ParaWavesSettings, provider: LLMProvider) {
-    super(app);
-    this.settings = settings;
-    this.provider = provider;
-  }
+  constructor(app: App, private plugin: PenseaPlugin, private provider: LLMProvider) { super(app); }
 
   onOpen() {
-    const { contentEl } = this;
-    contentEl.empty();
-    contentEl.addClass("pw-wiki-chat");
+    const session = ++this.session;
+    this.turns = [];
+    this.contentEl.empty();
+    this.contentEl.addClass("pw-wiki-chat");
+    this.titleEl.setText("Wiki 问答");
+    const messages = this.contentEl.createDiv({ cls: "messages", attr: { "aria-live": "polite" } });
+    messages.createDiv({ cls: "message assistant", text: "我是 Pensea 知识库助手。想从 Wiki 查什么？" });
+    const row = this.contentEl.createDiv({ cls: "input-row" });
+    const input = row.createEl("input", { type: "text", placeholder: "向 Wiki 提问…", attr: { "aria-label": "向 Wiki 提问" } });
+    input.style.flex = "1";
+    const send = row.createEl("button", { text: "发送", cls: "mod-cta" });
 
-    this.titleEl.textContent = "Wiki 问答";
-
-    // 消息区
-    const msgContainer = contentEl.createDiv({ cls: "messages" });
-    this.renderMessage(msgContainer, "assistant", "你好！我是 waves 知识库助手。请问你想了解什么？");
-
-    // 输入区
-    const inputRow = contentEl.createDiv({ cls: "input-row" });
-    const input = inputRow.createEl("input", {
-      type: "text",
-      placeholder: "输入你的问题...",
-    });
-    input.style.cssText = "flex:1;";
-
-    const sendBtn = inputRow.createEl("button", { text: "发送", cls: "mod-cta" });
-
-    const sendMessage = async () => {
+    const submit = async () => {
       const question = input.value.trim();
-      if (!question) return;
-
+      if (!question || send.disabled || this.session !== session) return;
+      send.disabled = true;
       input.value = "";
-      this.renderMessage(msgContainer, "user", question);
-
-      // 添加加载提示
-      const loadingEl = this.renderMessage(msgContainer, "assistant", "思考中...");
-
+      messages.createDiv({ cls: "message user", text: question });
+      const reply = messages.createDiv({ cls: "message assistant", text: "正在查找依据…" });
       try {
-        const answer = await queryWiki(this.app, this.settings, this.provider, question);
-        loadingEl.textContent = "";
-
-        // 渲染 markdown 内容（简化处理：保留 [[双链]] 格式）
-        const lines = answer.split("\n");
-        for (const line of lines) {
-          const p = loadingEl.createEl("p");
-          // 高亮 [[双链]]
-          const linked = line.match(/\[\[([^\]]+)\]\]/g);
-          if (linked) {
-            let remaining = line;
-            for (const link of linked) {
-              const idx = remaining.indexOf(link);
-              if (idx > 0) p.appendChild(document.createTextNode(remaining.substring(0, idx)));
-              const linkEl = p.createEl("a", {
-                cls: "internal-link",
-                text: link,
-              });
-              linkEl.addEventListener("click", () => {
-                const target = link.replace("[[", "").replace("]]", "");
-                this.app.workspace.openLinkText(target, "", false);
-              });
-              remaining = remaining.substring(idx + link.length);
-            }
-            if (remaining) p.appendChild(document.createTextNode(remaining));
-          } else {
-            p.textContent = line;
-          }
+        const turn = await queryWiki(this.app, this.plugin, this.provider, question, this.turns, { isOpen: () => this.session === session });
+        if (this.session !== session) return;
+        reply.empty();
+        this.showAnswer(reply, turn);
+        this.turns.push(turn);
+        if (this.turns.length > 3) this.turns.shift();
+      } catch (error) {
+        if (this.session === session) reply.setText(error instanceof Error ? error.message : "问答未完成，请重试。");
+      } finally {
+        if (this.session === session) {
+          send.disabled = false;
+          messages.scrollTop = messages.scrollHeight;
+          input.focus();
         }
-
-        this.messages.push({ role: "user", content: question });
-        this.messages.push({ role: "assistant", content: answer });
-
-        // 保存按钮
-        const saveBtn = loadingEl.createEl("button", {
-          text: "保存为 Wiki 页面",
-          cls: "mod-muted",
-        });
-        saveBtn.style.cssText = "margin-top:8px;font-size:0.8em;";
-        saveBtn.addEventListener("click", async () => {
-          const path = await saveQueryAsWiki(this.app, this.settings, question, answer);
-          if (path) {
-            saveBtn.textContent = "已保存 ✓";
-            saveBtn.disabled = true;
-          }
-        });
-
-      } catch (e: unknown) {
-        const msg = e instanceof Error ? e.message : String(e);
-        loadingEl.textContent = `错误: ${msg}`;
-        loadingEl.style.color = "#e74c3c";
       }
-
-      msgContainer.scrollTop = msgContainer.scrollHeight;
     };
-
-    sendBtn.addEventListener("click", sendMessage);
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") sendMessage();
+    send.addEventListener("click", submit);
+    input.addEventListener("keydown", event => {
+      if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); void submit(); }
     });
-
     input.focus();
   }
 
-  private renderMessage(container: HTMLElement, role: "user" | "assistant", text: string): HTMLElement {
-    const msgEl = container.createDiv({ cls: `message ${role}` });
-    msgEl.textContent = text;
-    container.scrollTop = container.scrollHeight;
-    return msgEl;
+  private showAnswer(container: HTMLElement, turn: WikiTurn) {
+    let p = container.createEl("p");
+    for (const { text, source } of wikiAnswerParts(turn)) {
+      if (source) {
+        const link = p.createEl("a", { cls: "internal-link", text: source.page.title,
+          href: "#", attr: { "aria-label": "打开来源：" + source.page.path, title: source.page.path } });
+        link.addEventListener("click", async event => {
+          event.preventDefault();
+          if (!pageCurrent(this.app, this.plugin.settings, source.page)) {
+            new Notice("来源已变化，请重新提问。");
+            return;
+          }
+          try {
+            await this.app.workspace.getLeaf(false).openFile(source.page.file);
+            this.close();
+          } catch { new Notice("打开来源失败，请重试。"); }
+        });
+      } else {
+        const lines = text.split("\n");
+        lines.forEach((line, index) => {
+          if (index) p = container.createEl("p");
+          p.appendText(line);
+        });
+      }
+    }
+    container.createEl("small", { cls: "setting-item-description", text: turn.method });
+    if (!turn.citations.length) return;
+    const save = container.createEl("button", { cls: "mod-muted", text: "保存为 Wiki 页面" });
+    save.addEventListener("click", async () => {
+      save.disabled = true;
+      try {
+        const path = await saveQueryAsWiki(this.app, this.plugin.settings, turn);
+        save.setText(path ? "已保存" : "同名页面已存在");
+      } catch (error) {
+        new Notice(error instanceof Error ? error.message : "保存失败");
+        save.disabled = false;
+      }
+    });
+  }
+
+  onClose() {
+    ++this.session;
+    this.turns = [];
+    this.contentEl.empty();
   }
 }

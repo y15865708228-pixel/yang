@@ -1,292 +1,223 @@
 import { App, Modal, Notice, PluginSettingTab, Setting, TextComponent } from "obsidian";
-import type ParaWavesPlugin from "./main";
+import type PenseaPlugin from "./main";
 import { DEFAULT_SETTINGS } from "./types";
-import type { ParaWavesSettings } from "./types";
-import { sameApiOrigin } from "./llm/provider";
+import type { PenseaSettings } from "./types";
+import { createChatProvider, createEmbeddingProvider, detectProvider } from "./llm/provider";
+import { chatPresets, embeddingPresets, matchesPreset } from "./llm/presets";
+import { sameCredentialScope } from "./llm/transport";
 import { defaultTemplateNames, optionalTemplateNames } from "./init/template-catalog";
 import { inspectTemplate } from "./init/templates";
 import type { TemplateStatus } from "./init/templates";
 import { installSelectedTemplate } from "./init/scaffolder";
 
-const PROVIDERS = [
-  { name: "OpenAI", baseURL: "https://api.openai.com/v1", model: "gpt-4o-mini" },
-  { name: "DeepSeek", baseURL: "https://api.deepseek.com/v1", model: "deepseek-chat" },
-  { name: "Kimi (Moonshot)", baseURL: "https://api.moonshot.cn/v1", model: "moonshot-v1-auto" },
-  { name: "MiniMax", baseURL: "https://api.minimax.chat/v1", model: "MiniMax-Text-01" },
-  { name: "GLM Coding Plan (套餐)", baseURL: "https://open.bigmodel.cn/api/coding/paas/v4", model: "glm-5.2" },
-  { name: "GLM (Zhipu 按量计费)", baseURL: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4-flash" },
-  { name: "Ollama (本地)", baseURL: "http://localhost:11434/v1", model: "qwen2.5:7b" },
-  { name: "Claude (Anthropic)", baseURL: "https://api.anthropic.com", model: "claude-sonnet-4-20250514" },
-  { name: "Gemini (Google)", baseURL: "https://generativelanguage.googleapis.com", model: "gemini-2.0-flash" },
-  { name: "自定义", baseURL: "", model: "" },
-] as const;
+type AISection = "chat" | "embedding";
+const tabs = new WeakMap<App, PenseaSettingTab>();
 
-const EMBEDDING_MODELS = [
-  { id: "embedding-3", label: "智谱 GLM · embedding-3 (2048d) — 推荐国产", baseURL: "https://open.bigmodel.cn/api/paas/v4" },
-  { id: "text-embedding-v3", label: "通义千问 · text-embedding-v3 (1024d) — 阿里 DashScope", baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1" },
-  { id: "text-embedding-v1", label: "Kimi (Moonshot) · text-embedding-v1 (1024d)", baseURL: "https://api.moonshot.cn/v1" },
-  { id: "embo-01", label: "MiniMax · embo-01 (1024d)", baseURL: "https://api.minimax.chat/v1" },
-  { id: "text-embedding-3-small", label: "OpenAI · text-embedding-3-small (1536d) — 国际通用", baseURL: "https://api.openai.com/v1" },
-  { id: "text-embedding-3-large", label: "OpenAI · text-embedding-3-large (3072d) — 贵但准", baseURL: "https://api.openai.com/v1" },
-  { id: "text-embedding-004", label: "Gemini · text-embedding-004 (768d) — Google", baseURL: "" },
-  { id: "bge-m3", label: "Ollama · bge-m3 (1024d) — 中文最强、本地免费", baseURL: "http://localhost:11434/v1" },
-  { id: "bge-large-zh-v1.5", label: "Ollama · bge-large-zh-v1.5 (1024d) — 中文专用", baseURL: "http://localhost:11434/v1" },
-  { id: "nomic-embed-text", label: "Ollama · nomic-embed-text (768d) — 轻量英文", baseURL: "http://localhost:11434/v1" },
-] as const;
+export function openPenseaSettings(app: App, section: AISection = "chat"): void {
+  const manager = (app as App & { setting: { open(): void; openTabById(id: string): void } }).setting;
+  manager.open();
+  manager.openTabById("pensea");
+  tabs.get(app)?.focusSection(section);
+}
 
-export class ParaWavesSettingTab extends PluginSettingTab {
-  plugin: ParaWavesPlugin;
+export function promptForAISettings(app: App, section: AISection = "chat"): void {
+  const fragment = document.createDocumentFragment();
+  fragment.appendText(section === "chat"
+    ? "这项功能需要 Chat 模型。请配置服务密钥，或选择已启动的本地模型。 "
+    : "这项功能需要向量模型。你也可以继续使用内置中文检索。 ");
+  const button = fragment.createEl("button", { text: section === "chat" ? "打开 Chat 设置" : "打开 Embedding 设置" });
+  const notice = new Notice(fragment, 15000);
+  button.onclick = () => { notice.hide(); openPenseaSettings(app, section); };
+}
 
-  constructor(app: App, plugin: ParaWavesPlugin) {
+export class PenseaSettingTab extends PluginSettingTab {
+  private vectorOpen = false;
+  private advancedOpen = false;
+  private chatField?: HTMLSelectElement;
+  private embeddingField?: HTMLSelectElement;
+  private embeddingDetails?: HTMLDetailsElement;
+
+  constructor(app: App, private plugin: PenseaPlugin) {
     super(app, plugin);
-    this.plugin = plugin;
+    tabs.set(app, this);
+  }
+
+  focusSection(section: AISection): void {
+    if (section === "embedding" && this.embeddingDetails) {
+      this.vectorOpen = true;
+      this.embeddingDetails.open = true;
+    }
+    const field = section === "embedding" ? this.embeddingField : this.chatField;
+    field?.focus();
+    field?.scrollIntoView({ block: "nearest" });
   }
 
   display(): void {
     const { containerEl } = this;
     containerEl.empty();
-
-    containerEl.createEl("h2", { text: "Pensea 设置" });
-
-    // ─── LLM 配置 ───
-    containerEl.createEl("h3", { text: "LLM 提供商" });
-
     const config = this.plugin.settings.llm;
-    let chatKeyText: TextComponent | undefined;
-    let keyTextRef: TextComponent | undefined;
+    const save = () => this.plugin.saveSettings();
+    let chatKey: TextComponent | undefined, vectorKey: TextComponent | undefined;
     const setChatAddress = (address: string) => {
-      if (address !== config.baseURL && !sameApiOrigin(config.baseURL, address)) {
-        config.apiKey = "";
-        chatKeyText?.setValue("");
-        if (!config.embeddingBaseURL) {
-          config.embeddingApiKey = undefined;
-          keyTextRef?.setValue("");
+      if (config.baseURL !== address && !sameCredentialScope(config.baseURL, address)) {
+        // Pin inherited vector addresses before repointing Chat to a different service.
+        if (config.embeddingModel || config.embeddingApiKey) {
+          const previous = config.embeddingBaseURL || config.baseURL;
+          if (!config.embeddingBaseURL) {
+            config.embeddingBaseURL = previous;
+            config.embeddingProtocol ??= config.provider === "gemini" ? "gemini" : "openai-compat";
+          }
+          if (!config.embeddingApiKey && sameCredentialScope(config.baseURL, previous)) {
+            config.embeddingApiKey = config.apiKey;
+          }
+          vectorKey?.setValue(config.embeddingApiKey ?? "");
         }
+        config.apiKey = "";
+        chatKey?.setValue("");
       }
       config.baseURL = address;
     };
-
-    new Setting(containerEl)
-      .setName("提供商预设")
-      .setDesc("选择预设自动填充 baseURL 和模型")
-      .addDropdown((dd) => {
-        PROVIDERS.forEach((p, i) => dd.addOption(String(i), p.name));
-        // 预选当前 provider
-        const currentBaseURL = this.plugin.settings.llm.baseURL;
-        const currentIdx = PROVIDERS.findIndex((p) => p.baseURL === currentBaseURL);
-        if (currentIdx >= 0) dd.setValue(String(currentIdx));
-        dd.onChange(async (val) => {
-          const preset = PROVIDERS[Number(val)];
-          setChatAddress(preset.baseURL);
-          this.plugin.settings.llm.model = preset.model;
-          if (preset.name === "Claude (Anthropic)") {
-            this.plugin.settings.llm.provider = "claude";
-          } else if (preset.name === "Gemini (Google)") {
-            this.plugin.settings.llm.provider = "gemini";
-          } else {
-            this.plugin.settings.llm.provider = "openai-compat";
-          }
-          await this.plugin.saveSettings();
-          this.display();
-        });
-      });
-
-    new Setting(containerEl)
-      .setName("Base URL")
-      .setDesc("更改协议、主机或端口后，请填写新服务的密钥")
-      .addText((text) =>
-        text
-          .setPlaceholder("https://api.openai.com/v1")
-          .setValue(this.plugin.settings.llm.baseURL)
-          .onChange(async (value) => {
-            setChatAddress(value);
-            await this.plugin.saveSettings();
-          })
-      );
-
-    new Setting(containerEl)
-      .setName("API Key")
-      .setDesc("你的 API 密钥")
-      .addText((text) => {
-        chatKeyText = text;
-        text.inputEl.type = "password";
-        text
-          .setPlaceholder("sk-...")
-          .setValue(this.plugin.settings.llm.apiKey)
-          .onChange(async (value) => {
-            this.plugin.settings.llm.apiKey = value;
-            await this.plugin.saveSettings();
-          });
-      });
-
-    new Setting(containerEl)
-      .setName("模型")
-      .setDesc("使用的模型名称")
-      .addText((text) =>
-        text
-          .setPlaceholder("gpt-4o-mini")
-          .setValue(this.plugin.settings.llm.model)
-          .onChange(async (value) => {
-            this.plugin.settings.llm.model = value;
-            await this.plugin.saveSettings();
-          })
-      );
-
-    new Setting(containerEl)
-      .setName("温度")
-      .setDesc("0=确定性, 1=创造性")
-      .addSlider((slider) =>
-        slider
-          .setLimits(0, 1, 0.1)
-          .setValue(this.plugin.settings.llm.temperature ?? 0.3)
-          .setDynamicTooltip()
-          .onChange(async (value) => {
-            this.plugin.settings.llm.temperature = value;
-            await this.plugin.saveSettings();
-          })
-      );
-
-    // ─── Embedding 配置 ───
-    containerEl.createEl("h3", { text: "Embedding 模型（语义搜索）" });
-    containerEl.createEl("p", {
-      text: "推荐：智谱 GLM 用户选 embedding-3，Ollama 本地选 bge-m3。Kimi / Claude 不提供 Embedding API，需在下方填独立地址和 Key（可指向 OpenAI / GLM / 通义 等任意 OpenAI 兼容服务）。",
-      cls: "setting-item-description",
-    });
-
-    const embModelSetting = new Setting(containerEl)
-      .setName("Embedding 模型")
-      .setDesc("下拉选常用模型会自动填充下方 API 地址；选「自定义」后可在右侧文本框手动填写任意模型名");
-
-    let modelTextRef: TextComponent | undefined;
-    let urlTextRef: TextComponent | undefined;
-    const setEmbeddingAddress = (address: string) => {
-      const oldAddress = config.embeddingBaseURL || config.baseURL;
-      const newAddress = address || config.baseURL;
-      if (oldAddress !== newAddress && !sameApiOrigin(oldAddress, newAddress)) {
-        config.embeddingApiKey = undefined;
-        keyTextRef?.setValue("");
+    const setVectorAddress = (address: string) => {
+      const previous = config.embeddingBaseURL || config.baseURL;
+      if (previous !== address && !sameCredentialScope(previous, address)) {
+        config.embeddingApiKey = "";
+        vectorKey?.setValue("");
       }
-      config.embeddingBaseURL = address || undefined;
+      config.embeddingBaseURL = address;
     };
 
-    embModelSetting.addDropdown((dd) => {
-      dd.addOption("", "— 选择常用模型 —");
-      EMBEDDING_MODELS.forEach((m) => dd.addOption(m.id, m.label));
-      dd.addOption("__custom__", "自定义…");
-      const current = this.plugin.settings.llm.embeddingModel ?? "";
-      const isKnown = (EMBEDDING_MODELS as readonly { id: string }[]).some((m) => m.id === current);
-      dd.setValue(current === "" ? "" : isKnown ? current : "__custom__");
-      dd.onChange(async (value) => {
-        if (value === "__custom__") return;
-        const selected = (EMBEDDING_MODELS as readonly { id: string; baseURL: string }[]).find((m) => m.id === value);
-        this.plugin.settings.llm.embeddingModel = value;
-        if (selected) {
-          setEmbeddingAddress(selected.baseURL);
-          urlTextRef?.setValue(selected.baseURL);
+    containerEl.createEl("h2", { text: "Pensea 设置" });
+    const chatPreset = chatPresets.find(p => matchesPreset(p, config.baseURL));
+    const changedModel = !!chatPreset?.model && chatPreset.model !== config.model;
+    new Setting(containerEl).setName("Chat 服务").addDropdown(dd => {
+      chatPresets.forEach(p => dd.addOption(p.id, p.label));
+      dd.addOption("custom", "自定义兼容服务").setValue(chatPreset?.id ?? "custom");
+      this.chatField = dd.selectEl;
+      dd.onChange(async id => {
+        const preset = chatPresets.find(p => p.id === id);
+        const address = preset ? (matchesPreset(preset, config.embeddingBaseURL || "") && preset.id === "ali"
+          ? config.embeddingBaseURL! : preset.base) : "";
+        setChatAddress(address);
+        config.provider = preset?.protocol ?? "openai-compat";
+        config.model = preset?.model ?? "";
+        this.advancedOpen = !preset || preset.id === "ali" || !config.model;
+        await save();
+        this.display();
+      });
+    });
+
+    new Setting(containerEl).setName("Chat API Key").setDesc("本机运行的模型可留空。").addText(text => {
+      chatKey = text;
+      text.inputEl.type = "password";
+      text.setValue(config.apiKey).onChange(async value => { config.apiKey = value.trim(); await save(); });
+    });
+    const advanced = containerEl.createEl("details");
+    advanced.open = this.advancedOpen || !chatPreset || !config.model || config.baseURL.includes("{");
+    advanced.createEl("summary", { text: "Chat 模型与 API 地址" });
+    advanced.ontoggle = () => { if (advanced.isConnected) this.advancedOpen = advanced.open; };
+    new Setting(advanced).setName("Chat API 地址").setDesc(chatPreset?.id === "ali"
+      ? "将 {WorkspaceId} 替换为北京地域业务空间 ID。" : "填写服务的 Base URL。").addText(text =>
+      text.setValue(config.baseURL).onChange(async value => {
+        const address = value.trim();
+        const moved = !sameCredentialScope(config.baseURL, address);
+        setChatAddress(address);
+        if (moved) config.provider = detectProvider(address);
+        await save();
+      }));
+    new Setting(advanced).setName("Chat 模型 ID").addText(text =>
+      text.setValue(config.model).onChange(async value => { config.model = value.trim(); await save(); }));
+    if (changedModel) {
+      new Setting(advanced).setName("服务当前预设").setDesc(chatPreset!.model).addButton(btn =>
+        btn.setButtonText("使用这个模型").onClick(async () => {
+          config.model = chatPreset!.model;
+          await save();
+          this.display();
+        }));
+    }
+    new Setting(advanced).setName("温度").setDesc("支持自定义采样的模型使用此设置。").addSlider(slider =>
+      slider.setLimits(0, 1, 0.1).setValue(config.temperature ?? 0.3).setDynamicTooltip().onChange(async value => {
+        config.temperature = value;
+        await save();
+      }));
+    new Setting(containerEl).addButton(button => button.setButtonText("测试 Chat").onClick(async () => {
+      const provider = createChatProvider(config);
+      if (!provider) { new Notice("请检查 Chat 模型、API 地址与密钥。本机服务可免 Key。"); return; }
+      button.setDisabled(true);
+      try {
+        await provider.chat([{ role: "user", content: "请仅回复 OK。" }]);
+        new Notice("Chat 连接成功。");
+      } catch (error) { new Notice(String(error)); } finally { button.setDisabled(false); }
+    }));
+
+    const details = containerEl.createEl("details");
+    this.embeddingDetails = details;
+    details.open = this.vectorOpen;
+    details.ontoggle = () => { if (details.isConnected) this.vectorOpen = details.open; };
+    details.createEl("summary", { text: "语义向量检索（Embedding，可选）" });
+    const enabled = config.embeddingEnabled ?? Boolean(config.embeddingModel);
+    const vectorAddress = config.embeddingBaseURL || config.baseURL;
+    const vectorPreset = embeddingPresets.find(p => matchesPreset(p, vectorAddress) && p.model === config.embeddingModel);
+    new Setting(details).setName("检索方式").addDropdown(dd => {
+      dd.addOption("off", "不启用（使用内置中文全文与双链检索 — 推荐）");
+      embeddingPresets.forEach(p => dd.addOption(p.id, p.label));
+      dd.addOption("custom", "自定义兼容服务");
+      dd.setValue(enabled ? vectorPreset?.id ?? "custom" : "off");
+      this.embeddingField = dd.selectEl;
+      dd.onChange(async id => {
+        this.vectorOpen = true;
+        config.embeddingEnabled = id !== "off";
+        const preset = embeddingPresets.find(p => p.id === id);
+        if (preset) {
+          const address = preset.id === "ali" && matchesPreset(preset, config.baseURL) ? config.baseURL : preset.base;
+          setVectorAddress(address);
+          config.embeddingModel = preset.model;
+          config.embeddingProtocol = preset.protocol === "gemini" ? "gemini" : "openai-compat";
+        } else if (id === "custom" && vectorPreset) {
+          // Reuse the editable provider address; the selected model is supplied by the user.
+          config.embeddingModel = "";
+          config.embeddingProtocol = "openai-compat";
         }
-        await this.plugin.saveSettings();
-        modelTextRef?.setValue(value);
+        await save();
+        this.display();
       });
     });
-
-    embModelSetting.addText((modelText) => {
-      modelTextRef = modelText;
-      modelText
-        .setPlaceholder("模型名（选自定义时填写）")
-        .setValue(this.plugin.settings.llm.embeddingModel ?? "")
-        .onChange(async (value) => {
-          this.plugin.settings.llm.embeddingModel = value;
-          await this.plugin.saveSettings();
-        });
-    });
-
-    new Setting(containerEl)
-      .setName("Embedding API 地址")
-      .setDesc("OpenAI 兼容服务可留空以使用 Chat 地址；Claude 需要独立的向量地址。Gemini 使用 Chat 地址。")
-      .addText((urlText) => {
-        urlTextRef = urlText;
-        urlText
-          .setPlaceholder("https://api.openai.com/v1")
-          .setValue(this.plugin.settings.llm.embeddingBaseURL ?? "")
-          .onChange(async (value) => {
-            setEmbeddingAddress(value);
-            await this.plugin.saveSettings();
-          });
+    if (enabled) {
+      new Setting(details).setName("Embedding API 地址").setDesc(vectorPreset?.id === "ali"
+        ? "将 {WorkspaceId} 替换为实际业务空间 ID。" : "历史配置沿用已有地址。留空时使用 Chat 地址。").addText(text =>
+        text.setValue(config.embeddingBaseURL ?? "").onChange(async value => {
+          setVectorAddress(value.trim());
+          config.embeddingProtocol = detectProvider(config.embeddingBaseURL || config.baseURL) === "gemini"
+            ? "gemini" : "openai-compat";
+          await save();
+        }));
+      new Setting(details).setName("Embedding 模型 ID").addText(text =>
+        text.setValue(config.embeddingModel ?? "").onChange(async value => { config.embeddingModel = value.trim(); await save(); }));
+      new Setting(details).setName("Embedding API Key").setDesc("同一服务可沿用 Chat 密钥，本机服务可留空。").addText(text => {
+        vectorKey = text;
+        text.inputEl.type = "password";
+        text.setValue(config.embeddingApiKey ?? "").onChange(async value => { config.embeddingApiKey = value.trim(); await save(); });
       });
-
-    new Setting(containerEl)
-      .setName("Embedding API Key")
-      .setDesc("协议、主机和端口均与 Chat 相同时，留空可复用聊天密钥。其他云端地址需填写专用密钥，本机回环地址可免认证。")
-      .addText((keyText) => {
-        keyTextRef = keyText;
-        keyText.inputEl.type = "password";
-        keyText
-          .setPlaceholder("sk-...")
-          .setValue(this.plugin.settings.llm.embeddingApiKey ?? "")
-          .onChange(async (value) => {
-            this.plugin.settings.llm.embeddingApiKey = value || undefined;
-            await this.plugin.saveSettings();
-          });
-      });
-
-    // ─── 测试 Embedding 连接 ───
-    new Setting(containerEl)
-      .setName("测试 Embedding 连接")
-      .setDesc("发送一段测试文本，验证 Embedding 模型、地址、Key 是否可用")
-      .addButton((btn) =>
-        btn.setButtonText("测试").onClick(async () => {
-          btn.setButtonText("测试中...");
-          btn.setDisabled(true);
-          try {
-            const provider = this.plugin.llmProvider;
-            if (!provider) throw new Error("请先在顶部配置 Chat API Key");
-            const vectors = await provider.embed(["测试中文向量化"]);
-            if (vectors.length > 0 && vectors[0].length > 0) {
-              btn.setButtonText(`成功: ${vectors[0].length} 维向量`);
-            } else {
-              btn.setButtonText("失败: 返回为空");
-            }
-          } catch (e: unknown) {
-            const msg = e instanceof Error ? e.message : String(e);
-            btn.setButtonText("失败: " + msg.substring(0, 30));
+      new Setting(details).addButton(button => button.setButtonText("测试 Embedding").onClick(async () => {
+        const provider = createEmbeddingProvider(config);
+        if (!provider) { new Notice("请检查 Embedding 模型、API 地址与密钥。本机服务可免 Key。"); return; }
+        button.setDisabled(true);
+        try {
+          const docs = await provider.embed(["苹果是一种水果。", "修理自行车需要扳手。"], "document");
+          const [query] = await provider.embed(["哪种水果？"], "query");
+          if (docs.length !== 2 || !query || docs.some(v => v.length !== query.length)) {
+            throw new Error("文档和查询向量的数量或维度不匹配。");
           }
-          setTimeout(() => {
-            btn.setButtonText("测试");
-            btn.setDisabled(false);
-          }, 3000);
-        })
-      );
+          new Notice("Embedding 连接成功（" + query.length + " 维）。");
+        } catch (error) { new Notice(String(error)); } finally { button.setDisabled(false); }
+      }));
+    }
 
-    // ─── 测试 Chat 连接 ───
-    new Setting(containerEl)
-      .setName("测试 Chat 连接")
-      .setDesc("发送一条测试消息验证 Chat API 配置（不影响 Embedding）")
-      .addButton((btn) =>
-        btn.setButtonText("测试").onClick(async () => {
-          btn.setButtonText("测试中...");
-          btn.setDisabled(true);
-          try {
-            const provider = this.plugin.llmProvider;
-            if (!provider) throw new Error("请先配置 API Key");
-            const reply = await provider.chat([
-              { role: "user", content: "说一个字：好" },
-            ]);
-            btn.setButtonText("成功: " + reply.substring(0, 20));
-          } catch (e: unknown) {
-            const msg = e instanceof Error ? e.message : String(e);
-            btn.setButtonText("失败: " + msg.substring(0, 30));
-          }
-          setTimeout(() => {
-            btn.setButtonText("测试");
-            btn.setDisabled(false);
-          }, 3000);
-        })
-      );
-
+    const vaultDetails = containerEl.createEl("details");
+    vaultDetails.createEl("summary", { text: "笔记库、模板与复习设置" });
     // ─── Vault 路径 ───
-    containerEl.createEl("h3", { text: "Vault 路径配置" });
+    vaultDetails.createEl("h3", { text: "Vault 路径配置" });
 
-    const pathSettings: { key: keyof ParaWavesSettings; label: string }[] = [
+    const pathSettings: { key: keyof PenseaSettings; label: string }[] = [
       { key: "inboxPath", label: "Inbox 路径" },
       { key: "projectsPath", label: "Projects 路径" },
       { key: "areasPath", label: "Areas 路径" },
@@ -299,7 +230,7 @@ export class ParaWavesSettingTab extends PluginSettingTab {
     ];
 
     for (const ps of pathSettings) {
-      new Setting(containerEl)
+      new Setting(vaultDetails)
         .setName(ps.label)
         .addText((text) =>
           text
@@ -311,15 +242,15 @@ export class ParaWavesSettingTab extends PluginSettingTab {
         );
     }
 
-    new Setting(containerEl)
+    new Setting(vaultDetails)
       .setName("模板管理")
       .setDesc("查看默认模板的升级状态，或按需安装人物、习惯、清单和通用笔记模板。")
       .addButton(button => button.setButtonText("查看模板").onClick(() => this.showTemplates()));
 
     // ─── Sparks ───
-    containerEl.createEl("h3", { text: "Sparks 灵感池" });
+    vaultDetails.createEl("h3", { text: "Sparks 灵感池" });
 
-    new Setting(containerEl)
+    new Setting(vaultDetails)
       .setName("🫧 过期天数")
       .setDesc("超过此天数未处理则标红")
       .addText((text) =>
@@ -331,7 +262,7 @@ export class ParaWavesSettingTab extends PluginSettingTab {
           })
       );
 
-    new Setting(containerEl)
+    new Setting(vaultDetails)
       .setName("🔥 过期天数")
       .setDesc("超过此天数未推进则标橙")
       .addText((text) =>
@@ -344,9 +275,9 @@ export class ParaWavesSettingTab extends PluginSettingTab {
       );
 
     // ─── 间隔重复 ───
-    containerEl.createEl("h3", { text: "间隔重复" });
+    vaultDetails.createEl("h3", { text: "间隔重复" });
 
-    new Setting(containerEl)
+    new Setting(vaultDetails)
       .setName("默认难度因子")
       .setDesc("SM-2 初始 ease factor（建议 2.5）")
       .addText((text) =>
@@ -359,9 +290,9 @@ export class ParaWavesSettingTab extends PluginSettingTab {
       );
 
     // ─── 重置 ───
-    containerEl.createEl("h3", { text: "重置" });
+    vaultDetails.createEl("h3", { text: "重置" });
 
-    new Setting(containerEl)
+    new Setting(vaultDetails)
       .setName("恢复默认设置")
       .addButton((btn) =>
         btn.setButtonText("重置").onClick(async () => {

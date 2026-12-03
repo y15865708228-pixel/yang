@@ -166,23 +166,31 @@ test("wiki queries hide note instructions and record only visible, resolvable wi
   await vault.createFolder("Wiki-sibling");
   await vault.create("Wiki-sibling/外部.md", "相邻目录私有内容");
   await vault.create("Wiki/数据样本.md", "---\nprivate: 私有前言\n---\n## 证据\n测量了三次。 %% 只给我看的批注 %%");
-  await vault.create("Wiki/旁注.md", "与正文引用无关的知识页");
+  await vault.create("Wiki/旁注.md", "数据样本的另一次归档。");
   const messages = [];
-  await queryWiki(app, settings, { chat: async m => { messages.push(m[0].content); return "结果"; } }, "数据样本");
+  const provider = { chat: async m => {
+    messages.push(m[0].content);
+    return [
+      "测量了三次 [1]。[1] 指向同一页。",
+      "缺项 [[未找到]]，另有 [[Wiki-sibling/外部]] 或 [2](https://invalid.example)。",
+      "%% [2] 是给作者的说明 %%",
+      "示例写法 \x60[2]\x60。",
+      "~~~md", "[2]", "~~~",
+    ].join("\n");
+  } };
+  const plugin = { settings, llmProvider: provider };
+  const turn = await queryWiki(app, plugin, provider, "数据样本");
   assert.equal(messages.length, 1);
   assert.match(messages[0], /测量了三次/);
   assert.doesNotMatch(messages[0], /只给我看的批注|私有前言|相邻目录私有内容/);
-  const answer = [
-    "见 [[Wiki/数据样本#证据|原始记录]] 和 [[数据样本]]。",
-    "缺项 [[未找到]]，另有 [[Wiki-sibling/外部]]。",
-    "%% [[旁注]] 是给作者的说明 %%",
-    "示例写法 \x60[[旁注]]\x60。",
-    "~~~md", "[[旁注]]", "~~~",
-  ].join("\n");
-  const result = await saveQueryAsWiki(app, settings, "如何复核", answer);
+  assert.equal(turn.citations.length, 1);
+  assert.match(messages[0], /Wiki\/旁注/);
+  const result = await saveQueryAsWiki(app, settings, turn);
   const saved = vault.getAbstractFileByPath(result);
   assert.deepEqual(properties(saved).source, ["[[Wiki/数据样本]]"]);
-  assert.ok(saved.text.includes(answer));
-  assert.equal(await saveQueryAsWiki(app, settings, "如何复核", "重试正文"), "");
-  assert.ok(saved.text.includes(answer));
+  assert.match(saved.text, /测量了三次 \[\[Wiki\/数据样本\]\]/);
+  assert.doesNotMatch(saved.text, /\[\[未找到\]\]|\[\[Wiki-sibling\/外部\]\]|给作者的说明|invalid\.example/);
+  const before = saved.text;
+  assert.equal(await saveQueryAsWiki(app, settings, turn), "");
+  assert.equal(saved.text, before);
 });

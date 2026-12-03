@@ -1,5 +1,5 @@
 import { App, Notice, normalizePath, TFile, TFolder } from "obsidian";
-import type { ParaWavesSettings } from "../types";
+import type { PenseaSettings } from "../types";
 import { ensureFolder, hasEditorConflict, readNote } from "../init/templates";
 import { journalLines, journalTasks } from "./tasks";
 import { isAuthoredLine } from "../utils/note-body";
@@ -64,7 +64,7 @@ function refreshMonthTotals(current: string, sources: Set<string>, done: number,
 
 export async function archiveMonthlyDaily(
   app: App,
-  settings: ParaWavesSettings
+  settings: PenseaSettings
 ): Promise<void> {
   const { vault } = app;
   const now = new Date();

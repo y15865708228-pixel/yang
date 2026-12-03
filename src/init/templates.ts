@@ -1,6 +1,6 @@
 import { App, MarkdownView, Modal, Setting, TFile, TFolder, moment, normalizePath } from "obsidian";
 import type { Editor } from "obsidian";
-import type { ParaWavesSettings } from "../types";
+import type { PenseaSettings } from "../types";
 
 import { defaultTemplateNames, factoryState, stockTemplates } from "./template-catalog";
 import type { TemplateName } from "./template-catalog";
@@ -69,13 +69,13 @@ export async function ensureFolder(app: App, dir: string): Promise<void> {
   }
 }
 
-export function templatePath(settings: ParaWavesSettings, name: TemplateName): string {
+export function templatePath(settings: PenseaSettings, name: TemplateName): string {
   return vaultPath(settings.templatesPath ?? "Templates", name + ".md");
 }
 
 export type TemplateStatus = "missing" | "blocked" | "draft" | "current" | "historical" | "custom";
 
-export async function inspectTemplate(app: App, settings: ParaWavesSettings, name: TemplateName): Promise<TemplateStatus> {
+export async function inspectTemplate(app: App, settings: PenseaSettings, name: TemplateName): Promise<TemplateStatus> {
   const entry = app.vault.getAbstractFileByPath(templatePath(settings, name));
   if (!entry) return "missing";
   if (!(entry instanceof TFile)) return "blocked";
@@ -86,7 +86,7 @@ export async function inspectTemplate(app: App, settings: ParaWavesSettings, nam
 type InstallResult = { file: TFile; action: "created" | "upgraded" | "kept" };
 
 /** Only a byte-proven factory version may be replaced, and only if disk and all editors still agree. */
-export async function installVaultTemplate(app: App, settings: ParaWavesSettings, name: TemplateName): Promise<InstallResult> {
+export async function installVaultTemplate(app: App, settings: PenseaSettings, name: TemplateName): Promise<InstallResult> {
   const { vault } = app;
   const path = templatePath(settings, name);
   let entry = vault.getAbstractFileByPath(path);
@@ -132,7 +132,7 @@ export async function installVaultTemplate(app: App, settings: ParaWavesSettings
 
 const restorations = new WeakMap<App, Map<string, Promise<TFile>>>();
 
-function restoreMissing(app: App, settings: ParaWavesSettings, name: TemplateName): Promise<TFile> {
+function restoreMissing(app: App, settings: PenseaSettings, name: TemplateName): Promise<TFile> {
   const path = templatePath(settings, name);
   let pending = restorations.get(app);
   if (!pending) { pending = new Map(); restorations.set(app, pending); }
@@ -169,7 +169,7 @@ function templateDraft(app: App, entry: TFile, disk: string): string | undefined
   return drafts.values().next().value;
 }
 
-export async function readVaultTemplate(app: App, settings: ParaWavesSettings, name: TemplateName): Promise<string> {
+export async function readVaultTemplate(app: App, settings: PenseaSettings, name: TemplateName): Promise<string> {
   const path = templatePath(settings, name);
   const entry = app.vault.getAbstractFileByPath(path) ?? await restoreMissing(app, settings, name);
   if (!(entry instanceof TFile)) throw new Error("模板路径已被目录占用：" + path);

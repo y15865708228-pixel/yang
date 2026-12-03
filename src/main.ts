@@ -1,10 +1,10 @@
 import { MarkdownView, Notice, Plugin, WorkspaceLeaf, TFile, addIcon } from "obsidian";
 import { DEFAULT_SETTINGS } from "./types";
-import type { ParaWavesSettings } from "./types";
-import { ParaWavesSettingTab } from "./settings";
+import type { PenseaSettings } from "./types";
+import { PenseaSettingTab, promptForAISettings } from "./settings";
 import { moveScaffoldRecords, scaffoldVault } from "./init/scaffolder";
 import { fillNewDailyNote, generateDailyTemplate, localDateStr, openDailyNote } from "./daily/daily-note";
-import { createProvider } from "./llm/provider";
+import { createChatProvider, createEmbeddingProvider } from "./llm/provider";
 import type { LLMProvider } from "./llm/provider";
 import { captureNote, createProjectRecord } from "./sparks/flow-notes";
 import { SPARKS_VIEW_TYPE, SparksView } from "./sparks/SparksView";
@@ -15,17 +15,25 @@ import { processInbox } from "./wiki/ingest";
 import { WikiChatModal } from "./wiki/wiki-chat-modal";
 import { lintWiki } from "./wiki/lint";
 import { collectWeeklyStats, generateWeeklyReport } from "./weekly/weekly-report";
-import { buildEmbeddingIndex, updateEmbeddingIndex } from "./wiki/embedding-index";
-import { isWikiFile } from "./wiki/wiki-path";
+import { buildEmbeddingIndex, updateEmbeddingIndex, invalidateEmbeddingWork } from "./wiki/embedding-index";
+import { invalidateWikiSearchFile } from "./wiki/local-search";
+import { isWikiContentPage, isWikiFile } from "./wiki/wiki-path";
 import { formatNote, continueWriting, polishText, expandText, condenseText, rewriteStyle, AVAILABLE_STYLES } from "./editor/writing-assist";
 import { StylePickerModal } from "./editor/style-picker-modal";
 import { archiveMonthlyDaily } from "./daily/monthly-archiver";
 import { registerPWIcons } from "./utils/icons";
 import { autoTitleFile, isGenericName } from "./editor/auto-title";
 
-export default class ParaWavesPlugin extends Plugin {
-  settings: ParaWavesSettings = { ...DEFAULT_SETTINGS };
+export default class PenseaMainPlugin extends Plugin {
+  settings: PenseaSettings = { ...DEFAULT_SETTINGS };
   llmProvider: LLMProvider | null = null;
+  embeddingProvider: LLMProvider | null = null;
+  private chatConfig = "";
+  private vectorConfig = "";
+  private indexReady = false;
+  private indexTimer?: ReturnType<typeof setTimeout>;
+  private dirtyWikiPages = new Set<string>();
+  private reconcileAll = false;
   private dataWrite: Promise<void> = Promise.resolve();
 
   async onload() {
@@ -59,10 +67,10 @@ export default class ParaWavesPlugin extends Plugin {
     // Phase 2: 测试 LLM
     this.addCommand({
       id: "test-llm",
-      name: "测试 LLM 连接",
+      name: "测试 Chat 连接",
       callback: async () => {
         if (!this.llmProvider) {
-          new Notice("请先在设置中配置 LLM API Key");
+          promptForAISettings(this.app);
           return;
         }
         try {
@@ -113,10 +121,11 @@ export default class ParaWavesPlugin extends Plugin {
       name: "Wiki: 处理 Inbox",
       callback: async () => {
         if (!this.llmProvider) {
-          new Notice("请先在设置中配置 LLM");
+          promptForAISettings(this.app);
           return;
         }
-        await processInbox(this.app, this.settings, this.llmProvider);
+        try { await processInbox(this.app, this.settings, this.llmProvider); }
+        catch (error) { new Notice("处理 Inbox 未完成：" + (error instanceof Error ? error.message : String(error))); }
       },
     });
 
@@ -126,25 +135,28 @@ export default class ParaWavesPlugin extends Plugin {
       name: "Wiki: 提问",
       callback: () => {
         if (!this.llmProvider) {
-          new Notice("请先在设置中配置 LLM");
+          promptForAISettings(this.app);
           return;
         }
-        new WikiChatModal(this.app, this.settings, this.llmProvider).open();
+        new WikiChatModal(this.app, this, this.llmProvider).open();
       },
     });
 
     // Phase 5: Wiki Lint
-    this.addCommand({
-      id: "wiki-lint",
-      name: "Wiki: 健康检查",
-      callback: async () => {
-        if (!this.llmProvider) {
-          new Notice("请先在设置中配置 LLM");
-          return;
-        }
-        await lintWiki(this.app, this.settings, this.llmProvider);
-      },
-    });
+    for (const semantic of [false, true]) {
+      this.addCommand({
+        id: semantic ? "wiki-lint-semantic" : "wiki-lint",
+        name: semantic ? "Wiki: AI 核对矛盾与过时表述" : "Wiki: 健康检查（离线结构）",
+        callback: async () => {
+          if (semantic && !this.llmProvider) { promptForAISettings(this.app); return; }
+          try {
+            await lintWiki(this.app, this.settings, semantic ? this.llmProvider ?? undefined : undefined);
+            const report = this.app.vault.getAbstractFileByPath(this.settings.wikiPath.replace(/\/+$/, "") + "/lint-report.md");
+            if (report instanceof TFile) await this.app.workspace.getLeaf(false).openFile(report);
+          } catch (error) { new Notice("Wiki 体检未完成：" + (error instanceof Error ? error.message : String(error))); }
+        },
+      });
+    }
 
     // Phase 6: 周报
     this.addCommand({
@@ -165,12 +177,12 @@ export default class ParaWavesPlugin extends Plugin {
       id: "rebuild-embedding-index",
       name: "重建 Wiki Embedding 索引",
       callback: async () => {
-        if (!this.llmProvider) {
-          new Notice("请先在设置中配置 LLM");
+        if (!this.embeddingProvider) {
+          promptForAISettings(this.app, "embedding");
           return;
         }
         try {
-          await buildEmbeddingIndex(this.app, this.settings, this.llmProvider, this);
+          await buildEmbeddingIndex(this.app, this.settings, this.embeddingProvider, this);
         } catch (e: unknown) {
           const msg = e instanceof Error ? e.message : String(e);
           new Notice(`索引构建失败: ${msg.substring(0, 80)}`);
@@ -184,7 +196,7 @@ export default class ParaWavesPlugin extends Plugin {
       name: "整理笔记排版",
       editorCallback: async (editor, view) => {
         if (!this.llmProvider) {
-          new Notice("请先在设置中配置 LLM");
+          promptForAISettings(this.app);
           return;
         }
         if (!(view instanceof MarkdownView)) return;
@@ -202,7 +214,7 @@ export default class ParaWavesPlugin extends Plugin {
       name: "继续写",
       editorCallback: async (editor, view) => {
         if (!this.llmProvider) {
-          new Notice("请先在设置中配置 LLM");
+          promptForAISettings(this.app);
           return;
         }
         if (!(view instanceof MarkdownView)) return;
@@ -228,7 +240,7 @@ export default class ParaWavesPlugin extends Plugin {
       id: "smart-rename",
       name: "智能命名当前笔记",
       editorCallback: async (_editor, view) => {
-        if (!this.llmProvider) { new Notice("请先在设置中配置 LLM"); return; }
+        if (!this.llmProvider) { promptForAISettings(this.app); return; }
         const file = view.file;
         if (!file) return;
         new Notice("正在生成标题...");
@@ -325,7 +337,7 @@ export default class ParaWavesPlugin extends Plugin {
     );
 
     // 设置页
-    this.addSettingTab(new ParaWavesSettingTab(this.app, this));
+    this.addSettingTab(new PenseaSettingTab(this.app, this));
 
     // Ribbon 图标
     addIcon("pensea", PENSEA_ICON_SMALL);
@@ -333,26 +345,28 @@ export default class ParaWavesPlugin extends Plugin {
       (this.app as any).commands.executeCommandById("pensea:open-sparks");
     });
 
-    // Wiki 文件变更时自动增量更新 embedding 索引（带节流）
-    let embeddingTimer: ReturnType<typeof setTimeout> | null = null;
-    const debouncedEmbedding = () => {
-      if (embeddingTimer) clearTimeout(embeddingTimer);
-      embeddingTimer = setTimeout(async () => {
-        if (!this.llmProvider) return;
-        try { await updateEmbeddingIndex(this.app, this.settings, this.llmProvider, this); } catch {}
-        embeddingTimer = null;
-      }, 10_000);
+    const changedWikiFile = (file: import("obsidian").TAbstractFile, oldPath?: string) => {
+      const root = this.settings.wikiPath.replace(/\/+$/, "");
+      if (file instanceof TFile) {
+        invalidateWikiSearchFile(file);
+        for (const path of [file.path, oldPath]) {
+          if (path && isWikiContentPage(path, root, this.settings.templatesPath)) this.scheduleEmbedding(path);
+        }
+      } else if ([file.path, oldPath].some(path => path && root &&
+          (path === root || root.startsWith(path + "/") || isWikiFile(path, root)))) {
+        this.scheduleEmbedding();
+      }
     };
-    this.registerEvent(this.app.vault.on("create", (file) => {
-      if (this.llmProvider && isWikiFile(file.path, this.settings.wikiPath)) debouncedEmbedding();
-    }));
-    this.registerEvent(this.app.vault.on("modify", (file) => {
+    this.registerEvent(this.app.vault.on("create", file => changedWikiFile(file)));
+    this.registerEvent(this.app.vault.on("modify", file => {
       if (file instanceof TFile) invalidateReviewSource(file);
-      if (this.llmProvider && isWikiFile(file.path, this.settings.wikiPath)) debouncedEmbedding();
+      changedWikiFile(file);
     }));
+    this.registerEvent(this.app.vault.on("delete", file => changedWikiFile(file)));
 
     const moveReviewHistory = createReviewRenameHandler(this);
     this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
+      changedWikiFile(file, oldPath);
       const newPath = file.path;
       void moveReviewHistory(file, oldPath).catch(error => {
         new Notice(`复习进度迁移失败（${oldPath} → ${newPath}）：${error instanceof Error ? error.message : error}`);
@@ -364,6 +378,8 @@ export default class ParaWavesPlugin extends Plugin {
 
     // Obsidian also announces files while indexing the vault on startup.
     this.app.workspace.onLayoutReady(() => {
+      this.indexReady = true;
+      this.scheduleEmbedding();
       this.registerEvent(this.app.vault.on("create", async file => {
         if (!(file instanceof TFile) || file.extension !== "md") return;
         try { await fillNewDailyNote(this.app, this.settings, file); }
@@ -397,6 +413,11 @@ export default class ParaWavesPlugin extends Plugin {
   }
 
   onunload() {
+    this.indexReady = false;
+    this.llmProvider = null;
+    this.embeddingProvider = null;
+    clearTimeout(this.indexTimer);
+    invalidateEmbeddingWork(this);
     // 清理视图
     this.app.workspace.detachLeavesOfType(SPARKS_VIEW_TYPE);
   }
@@ -416,11 +437,27 @@ export default class ParaWavesPlugin extends Plugin {
       Object.keys(DEFAULT_SETTINGS).filter(key => key in data).map(key => [key, data[key]])
     );
     this.settings = { ...DEFAULT_SETTINGS, ...savedSettings, llm: { ...DEFAULT_SETTINGS.llm, ...data.llm } };
-    // 0.1.3 applied these defaults at request time, leaving the model absent from data.json.
-    if (data.llm?.apiKey && data.llm.embeddingModel == null) {
-      this.settings.llm.embeddingModel = this.settings.llm.provider === "gemini"
-        ? "text-embedding-004" : "text-embedding-3-small";
+    const legacy = data.llm;
+    if (!legacy || typeof legacy !== "object") return;
+    const llm = this.settings.llm;
+    // Keep credentials associated with the previous default endpoint in partial old settings.
+    if (legacy.apiKey && legacy.baseURL == null) {
+      llm.baseURL = "https://api.openai.com/v1";
+      if (legacy.model == null) llm.model = "gpt-4o-mini";
     }
+    if (typeof legacy.embeddingEnabled === "boolean") return;
+    // 0.1.6's native Gemini adapter ignored a separately saved vector endpoint.
+    if (llm.provider === "gemini" && llm.embeddingBaseURL &&
+        llm.embeddingBaseURL.replace(/\/+$/, "") !== llm.baseURL.replace(/\/+$/, "")) return;
+    let host = "";
+    try { host = new URL(llm.embeddingBaseURL || llm.baseURL).hostname.toLowerCase(); } catch { /* Preserve the editable address. */ }
+    if (host === "api.deepseek.com" || host === "api.moonshot.cn" || host === "api.moonshot.ai") return;
+    const usedIndex = !!data.embeddingIndex && Object.keys(data.embeddingIndex).length > 0;
+    if (legacy.embeddingModel == null && (legacy.embeddingBaseURL ||
+        (usedIndex && ["api.openai.com", "generativelanguage.googleapis.com"].includes(host)))) {
+      llm.embeddingModel = host === "generativelanguage.googleapis.com" ? "text-embedding-004" : "text-embedding-3-small";
+    }
+    llm.embeddingEnabled = !!llm.embeddingModel?.trim();
   }
 
   async readPluginData(): Promise<Record<string, unknown> | null> {
@@ -444,21 +481,59 @@ export default class ParaWavesPlugin extends Plugin {
     return write;
   }
 
-  async saveSettings(changes?: Partial<ParaWavesSettings>) {
+  async saveSettings(changes?: Partial<PenseaSettings>) {
     if (!changes) this.initLLM();
     await this.updatePluginData(data => { Object.assign(data, changes ?? this.settings); });
     if (changes) {
       Object.assign(this.settings, changes);
-      if (changes.llm) this.initLLM();
+      if (changes.llm || changes.wikiPath !== undefined || changes.templatesPath !== undefined) this.initLLM();
     }
   }
 
   private initLLM() {
-    try {
-      this.llmProvider = this.settings.llm.apiKey ? createProvider(this.settings.llm) : null;
-    } catch {
-      this.llmProvider = null;
+    const { embeddingEnabled, embeddingModel, embeddingBaseURL, embeddingApiKey, embeddingProtocol, ...chat } = this.settings.llm;
+    const chatConfig = JSON.stringify(chat);
+    if (this.chatConfig !== chatConfig) {
+      this.chatConfig = chatConfig;
+      const provider = createChatProvider(this.settings.llm, () => {
+        if (this.llmProvider !== provider) throw new Error("Chat 配置已变化，请重新操作。");
+      });
+      this.llmProvider = provider;
     }
+    const vectorConfig = JSON.stringify([this.settings.wikiPath, this.settings.templatesPath, embeddingEnabled, embeddingModel,
+      embeddingBaseURL, embeddingApiKey, embeddingProtocol, chat.provider, chat.baseURL, chat.apiKey]);
+    if (this.vectorConfig !== vectorConfig) {
+      this.vectorConfig = vectorConfig;
+      invalidateEmbeddingWork(this);
+      clearTimeout(this.indexTimer);
+      this.indexTimer = undefined;
+      this.dirtyWikiPages.clear();
+      this.reconcileAll = false;
+      const provider = createEmbeddingProvider(this.settings.llm, () => {
+        if (this.embeddingProvider !== provider) throw new Error("向量配置已变化，请重新操作。");
+      });
+      this.embeddingProvider = provider;
+      this.scheduleEmbedding();
+    }
+  }
+
+  private scheduleEmbedding(path?: string) {
+    if (!this.indexReady || !this.embeddingProvider) return;
+    if (path) this.dirtyWikiPages.add(path);
+    else this.reconcileAll = true;
+    if (this.indexTimer !== undefined) return;
+    this.indexTimer = setTimeout(() => {
+      this.indexTimer = undefined;
+      const provider = this.embeddingProvider;
+      const paths = this.reconcileAll ? undefined : new Set(this.dirtyWikiPages);
+      this.dirtyWikiPages.clear();
+      this.reconcileAll = false;
+      if (provider) void updateEmbeddingIndex(this.app, this.settings, provider, this, paths).catch(error => {
+        if (provider === this.embeddingProvider && this.indexReady) {
+          new Notice("Wiki 向量更新未完成；中文本地检索仍可用。" + (error instanceof Error ? error.message : ""));
+        }
+      });
+    }, 1500);
   }
 
   generateDailyTemplate(ds: string): Promise<string> {

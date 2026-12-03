@@ -1,6 +1,6 @@
 import { App, Notice, TAbstractFile, TFile, TFolder, normalizePath } from "obsidian";
 import { DEFAULT_SETTINGS } from "../types";
-import type { ParaWavesSettings, PenseaPlugin } from "../types";
+import type { PenseaSettings, PenseaPlugin } from "../types";
 import { ensureFolder, installVaultTemplate, readNote, vaultPath } from "./templates";
 import { defaultTemplateNames, factoryState, historicalTemplateNames, normalizedStock, optionalTemplateNames } from "./template-catalog";
 import type { TemplateName } from "./template-catalog";
@@ -177,23 +177,20 @@ Pensea 解决一个问题：打开 Obsidian 就知道该做什么。侧边栏看
 - 昨天的未完成任务会自动迁移到今天
 - 支持农历显示
 
-### LLM 功能（需要配置 AI）
+### Wiki 与写作
 
-配置路径：设置 → Pensea → 选择提供商 → 填入 API Key → 测试
+在设置 → Pensea 配置 Chat 并测试。只配置 DeepSeek 即可使用中文问答。健康检查默认在本地运行。
 
 | 功能 | 说明 |
 |------|------|
 | 处理 Inbox | AI 自动分类归档 Inbox 中的笔记 |
-| Wiki 提问 | 对知识库提问，AI 检索并综合回答 |
-| 健康检查 | 检测知识库中的矛盾、孤儿页面、过时信息 |
+| Wiki 提问 | 对知识库提问，中文全文和双链检索，回答可点击来源并追问 |
+| 健康检查 | 离线检查孤儿页和断链，可另选 AI 核对矛盾与过时表述 |
 | 整理排版 | AI 重新排版当前笔记 |
 | 继续写 | AI 分析笔记并给出续写建议 |
 | 智能命名 | AI 根据内容自动生成文件名 |
 
-推荐 AI 提供商：
-- **DeepSeek**：性价比最高，国内直连
-- **Ollama**：完全免费，本地部署
-- **OpenAI**：效果最好，需翻墙
+向量检索默认关闭。如需语义检索，在向量设置中单独启用和测试。网页剪藏可配合 Obsidian Web Clipper 保存至 Inbox。
 
 ### 周报与归档
 
@@ -226,7 +223,7 @@ updated: ${new Date().toISOString().slice(0, 10)}
 
 # Wiki Index
 
-> 由 waves 自动维护的内容索引
+> 由 Pensea 自动维护的内容索引
 
 ## 概念
 
@@ -252,7 +249,7 @@ Vault 初始化完成。
 
 type NoteSpec = { path: string; content: string; original: string };
 
-function scaffoldNotes(settings: ParaWavesSettings): NoteSpec[] {
+function scaffoldNotes(settings: PenseaSettings): NoteSpec[] {
   const specs: NoteSpec[] = [];
   const homeLinks = [
     ["0-Inbox", settings.inboxPath], ["1-Projects", settings.projectsPath],
@@ -286,7 +283,8 @@ type ScaffoldFiles = Record<string, ScaffoldRecord>;
 
 // Full factory texts from 0.1.3 (f52b77c) and 0.1.4 (75f8b18), normalized by stockSignature.
 const historicalSignatures = new Map<string, string[]>([
-  [GUIDE_MD, ["17975078bd47a25f1f41af2f1aab6637d143f07c0513e11ebfffec8f37503e56",
+  [INDEX_MD, ["c2829967e1a06bc8199c797fcf9c63bebdfd4b9649f6cdbc483b6c3c2a4a4dfe"]],
+  [GUIDE_MD, ["738c491715f46aaf6dfe240e24f22c1ae2125ab2dddd66dbeae6c47c439626ce", "17975078bd47a25f1f41af2f1aab6637d143f07c0513e11ebfffec8f37503e56",
     "cb6dca13ca57c44a8dca15adb9002034f97edbbc523472e66bf4d89644551bd3"]],
   [SPARKS_MOC, ["be93ad6fbe3404c757b31443c716302204f2ded26a0655590561bf2ad3b55298"]],
 ]);
@@ -305,7 +303,7 @@ async function matchesStock(text: string, reference: StockReference): Promise<bo
   return historic.includes(hex);
 }
 
-function stockNotesByPath(settings: ParaWavesSettings): Map<string, StockReference> {
+function stockNotesByPath(settings: PenseaSettings): Map<string, StockReference> {
   const candidates = new Map<string, StockReference>();
   for (const config of [DEFAULT_SETTINGS, { ...DEFAULT_SETTINGS, ...settings }]) {
     for (const spec of scaffoldNotes(config)) candidates.set(spec.path, { system: spec.original });
@@ -317,7 +315,7 @@ function stockNotesByPath(settings: ParaWavesSettings): Map<string, StockReferen
 }
 
 export function moveScaffoldRecords(
-  app: App, settings: ParaWavesSettings, plugin: Pick<PenseaPlugin, "updatePluginData">,
+  app: App, settings: PenseaSettings, plugin: Pick<PenseaPlugin, "updatePluginData">,
   entry: TAbstractFile, oldPath: string
 ): Promise<void> {
   if (entry.path === oldPath) return Promise.resolve();
@@ -357,7 +355,7 @@ export function moveScaffoldRecords(
 }
 
 export async function getScaffoldNotePaths(
-  app: App, settings: ParaWavesSettings, plugin: Pick<PenseaPlugin, "readPluginData">
+  app: App, settings: PenseaSettings, plugin: Pick<PenseaPlugin, "readPluginData">
 ): Promise<Set<string>> {
   const records = (await plugin.readPluginData())?.scaffoldFiles as ScaffoldFiles | undefined;
   const result = new Set<string>();
@@ -375,7 +373,7 @@ export async function getScaffoldNotePaths(
   return result;
 }
 
-export async function scaffoldVault(app: App, settings: ParaWavesSettings, plugin: PenseaPlugin): Promise<void> {
+export async function scaffoldVault(app: App, settings: PenseaSettings, plugin: PenseaPlugin): Promise<void> {
   const { vault } = app;
   const dirs = [settings.inboxPath, settings.projectsPath, settings.areasPath, settings.resourcesPath,
     settings.archivePath, settings.tasksPath, settings.sparksPath, settings.dailyPath, settings.templatesPath, settings.wikiPath];

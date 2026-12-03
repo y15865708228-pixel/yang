@@ -1,14 +1,15 @@
-// ParaWaves 类型定义
+// Pensea 类型定义
 
 // ─── Plugin 接口（避免 any + 循环依赖）───
 
 export interface PenseaPlugin {
-  settings: ParaWavesSettings;
+  settings: PenseaSettings;
   llmProvider: import("./llm/provider").LLMProvider | null;
+  embeddingProvider?: import("./llm/provider").LLMProvider | null;
   loadData(): Promise<Record<string, unknown> | null>;
   readPluginData(): Promise<Record<string, unknown> | null>;
   updatePluginData(update: (data: Record<string, unknown>) => void | false | Promise<void | false>): Promise<void>;
-  saveSettings(changes?: Partial<ParaWavesSettings>): Promise<void>;
+  saveSettings(changes?: Partial<PenseaSettings>): Promise<void>;
   generateDailyTemplate(ds: string): Promise<string>;
 }
 
@@ -26,7 +27,9 @@ export interface LLMConfig {
   model: string;
   maxTokens?: number;
   temperature?: number;
-  // Embedding 配置（可选，默认使用与 chat 相同的 provider）
+  // Embedding 配置（可选，与聊天独立）
+  embeddingEnabled?: boolean;
+  embeddingProtocol?: "openai-compat" | "gemini";
   embeddingModel?: string;
   embeddingBaseURL?: string;
   embeddingApiKey?: string;
@@ -111,7 +114,7 @@ export interface WeeklyStats {
 
 // ─── Settings ───
 
-export interface ParaWavesSettings {
+export interface PenseaSettings {
   // LLM
   llm: LLMConfig;
 
@@ -142,12 +145,13 @@ export interface ParaWavesSettings {
   onboardingCompleted: boolean;
 }
 
-export const DEFAULT_SETTINGS: ParaWavesSettings = {
+export const DEFAULT_SETTINGS: PenseaSettings = {
   llm: {
     provider: "openai-compat",
-    baseURL: "https://api.openai.com/v1",
+    baseURL: "https://api.deepseek.com",
     apiKey: "",
-    model: "gpt-4o-mini",
+    model: "deepseek-flash",
+    embeddingEnabled: false,
     embeddingModel: "",
     maxTokens: 4096,
     temperature: 0.3,

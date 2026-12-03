@@ -1,7 +1,7 @@
 {
 	"id": "pensea",
 	"name": "Pensea",
-	"version": "0.1.6",
+	"version": "0.2.0",
 	"minAppVersion": "1.1.0",
 	"description": "PARA-based knowledge management with idea flow, spaced repetition, and LLM-powered wiki.",
 	"author": "odo",

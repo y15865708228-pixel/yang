@@ -1,5 +1,5 @@
 import { App, Notice, parseYaml, TFile, TFolder, normalizePath } from "obsidian";
-import type { ParaWavesSettings, IngestResult } from "../types";
+import type { PenseaSettings, IngestResult } from "../types";
 import type { LLMProvider } from "../llm/provider";
 import { ensureFolder, hasEditorConflict } from "../init/templates";
 import { firstAuthoredParagraph, readableBody } from "../utils/note-body";
@@ -14,7 +14,7 @@ const SYSTEM_PROMPT = [
 type IngestPage = { file: TFile; target: string; category: string; summary: string; tags: string[]; concepts: string[] };
 const running = new WeakMap<App, Promise<IngestResult[]>>();
 
-export function processInbox(app: App, settings: ParaWavesSettings, provider: LLMProvider): Promise<IngestResult[]> {
+export function processInbox(app: App, settings: PenseaSettings, provider: LLMProvider): Promise<IngestResult[]> {
   const current = running.get(app);
   if (current) return current;
   const job = processInboxFiles(app, settings, provider).finally(() => running.delete(app));
@@ -39,7 +39,7 @@ async function sourceId(path: string, ctime: number, content: string) {
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function destination(settings: ParaWavesSettings, kind: string, category: string, name: string) {
+function destination(settings: PenseaSettings, kind: string, category: string, name: string) {
   const root = kind === "project" ? settings.projectsPath : kind === "area" ? settings.areasPath : settings.resourcesPath;
   return normalizePath(root + "/" + category + "/" + name);
 }
@@ -76,7 +76,7 @@ async function appendOnce(app: App, path: string, marker: string, entry: string)
   });
 }
 
-async function processInboxFiles(app: App, settings: ParaWavesSettings, provider: LLMProvider): Promise<IngestResult[]> {
+async function processInboxFiles(app: App, settings: PenseaSettings, provider: LLMProvider): Promise<IngestResult[]> {
   const result: IngestResult[] = [];
   const inbox = app.vault.getAbstractFileByPath(normalizePath(settings.inboxPath));
   if (!(inbox instanceof TFolder)) { new Notice("Inbox 文件夹不存在"); return result; }
@@ -87,8 +87,9 @@ async function processInboxFiles(app: App, settings: ParaWavesSettings, provider
     try {
       const original = file.path;
       const content = await app.vault.read(file);
-      if (app.metadataCache.getFileCache(file)?.frontmatter?.created_by === "waves" || !firstAuthoredParagraph(content)) continue;
+      if (["waves", "pensea"].includes(String(app.metadataCache.getFileCache(file)?.frontmatter?.created_by ?? "").toLowerCase()) || !firstAuthoredParagraph(content)) continue;
       const assertIdentity = () => {
+        provider.assertActive?.();
         if (file.parent !== inbox || app.vault.getAbstractFileByPath(original) !== file ||
             normalizePath(settings.wikiPath) !== wiki || normalizePath(settings.inboxPath) !== inbox.path ||
             hasEditorConflict(app, file, content)) {
@@ -129,7 +130,7 @@ async function processInboxFiles(app: App, settings: ParaWavesSettings, provider
         const body = ["---","type: wiki-page","title: " + JSON.stringify(title),"source: " + JSON.stringify([link]),
           "para_type: " + kind,"para_category: " + JSON.stringify(category),"tags: " + JSON.stringify(tags),
           "related: " + JSON.stringify(related),"pensea_ingest: " + JSON.stringify(key),
-          "pensea_ingest_target: " + JSON.stringify(target),"created_by: waves",
+          "pensea_ingest_target: " + JSON.stringify(target),"created_by: Pensea",
           "created: " + new Date().toISOString().slice(0, 10),"---","","# " + title,"",summary,"","## 来源","",link,""].join("\n");
         page = { file: await app.vault.create(path, body), target, category, tags, concepts, summary };
       }
@@ -148,6 +149,7 @@ async function processInboxFiles(app: App, settings: ParaWavesSettings, provider
       result.push({ sourcePath: target, summary: page.summary, classification: { area: page.category, tags: page.tags, relatedConcepts: page.concepts },
         wikiPagesCreated: created ? [page.file.path] : [], wikiPagesUpdated: [] });
     } catch (error) {
+      provider.assertActive?.();
       new Notice("处理失败：" + file.basename + " — " + (error instanceof Error ? error.message : String(error)));
     }
   }

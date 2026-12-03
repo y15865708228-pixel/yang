@@ -1,206 +1,177 @@
-import { App, Notice, normalizePath, TFile } from "obsidian";
-import type { ParaWavesSettings, PenseaPlugin } from "../types";
-import type { LLMProvider } from "../llm/provider";
-import { isWikiFile, WikiReadBatch } from "./wiki-path";
+import { App, Notice, TFile } from "obsidian";
+import type { PenseaSettings, PenseaPlugin } from "../types";
+import { embeddingServiceIdentity, type LLMProvider } from "../llm/provider";
+import { isWikiContentPage, WikiReadBatch } from "./wiki-path";
 
-// 单条 embedding 记录
-export interface EmbeddingEntry {
+interface Entry {
   vector: number[];
   title: string;
-  updated: string; // 文件最后修改日期
+  mtime: number;
+  contentHash: string;
+  inputHash: string;
+}
+type Index = Record<string, Entry>;
+interface Meta { version: number; space: string; dimension: number }
+const pending = new WeakMap<PenseaPlugin, Promise<unknown>>();
+const revisions = new WeakMap<PenseaPlugin, number>();
+
+export function invalidateEmbeddingWork(plugin: PenseaPlugin) {
+  revisions.set(plugin, (revisions.get(plugin) ?? 0) + 1);
 }
 
-// 整个索引
-export type EmbeddingIndex = Record<string, EmbeddingEntry>;
+function space(settings: PenseaSettings): string {
+  return JSON.stringify([settings.wikiPath, settings.templatesPath, embeddingServiceIdentity(settings.llm), "visible-prefix-800"]);
+}
 
-// 余弦相似度
-export function cosineSimilarity(a: number[], b: number[]): number {
-  if (a.length !== b.length || a.length === 0) return 0;
-  let dot = 0;
-  let normA = 0;
-  let normB = 0;
+function valid(vector: unknown, dimension: number): vector is number[] {
+  return dimension > 0 && Array.isArray(vector) && vector.length === dimension && vector.every(Number.isFinite)
+    && vector.some(x => x !== 0);
+}
+
+export function cosineSimilarity(a: number[], b: number[]) {
+  if (a.length !== b.length || !a.length) return 0;
+  let dot = 0, normA = 0, normB = 0;
   for (let i = 0; i < a.length; i++) {
-    dot += a[i] * b[i];
-    normA += a[i] * a[i];
-    normB += b[i] * b[i];
+    dot += a[i] * b[i]; normA += a[i] ** 2; normB += b[i] ** 2;
   }
-  const denom = Math.sqrt(normA) * Math.sqrt(normB);
-  return denom === 0 ? 0 : dot / denom;
+  return normA && normB ? dot / Math.sqrt(normA * normB) : 0;
 }
 
-// 从 plugin data 读取索引
-export async function getEmbeddingIndex(plugin: PenseaPlugin): Promise<EmbeddingIndex> {
-  const data = await plugin.loadData();
-  return (data?.embeddingIndex ?? {}) as EmbeddingIndex;
+async function digest(text: string) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
 }
 
-// 获取单个 wiki 页面的文本摘要（用于 embedding）
-async function getPageText(source: WikiReadBatch, file: TFile): Promise<string> {
+interface Page {
+  file: TFile;
+  path: string;
+  text: string;
+  title: string;
+  mtime: number;
+  contentHash: string;
+  inputHash: string;
+}
+
+async function snapshot(app: App, source: WikiReadBatch, file: TFile): Promise<Page> {
+  const path = file.path;
+  const mtime = file.stat.mtime;
   const content = await source.read(file);
-  // 去掉 frontmatter，取前 800 字
-  const body = content.replace(/^---[\s\S]*?---\n*/, "");
-  return body.substring(0, 800).trim();
+  const text = content.slice(0, 800).trim() || file.basename;
+  const title = String(app.metadataCache.getFileCache(file)?.frontmatter?.title || file.basename);
+  const inputHash = await digest(text);
+  return { file, path, mtime, title, text, inputHash, contentHash: text === content ? inputHash : await digest(content) };
 }
 
-// 全量构建索引
-export async function buildEmbeddingIndex(
-  app: App,
-  settings: ParaWavesSettings,
-  provider: LLMProvider,
-  plugin: PenseaPlugin,
-): Promise<number> {
-  const source = new WikiReadBatch(app, settings);
-  const indexPath = normalizePath(`${settings.wikiPath}/index.md`);
-  const allWikiFiles = app.vault.getMarkdownFiles().filter(
-    (f) => isWikiFile(f.path, settings.wikiPath) && f.path !== indexPath
-  );
-
-  if (allWikiFiles.length === 0) {
-    await plugin.updatePluginData(data => {
-      source.assertCurrent();
-      data.embeddingIndex = {};
-    });
-    new Notice("Wiki 中没有页面可以索引");
-    return 0;
-  }
-
-  new Notice(`正在构建 embedding 索引 (${allWikiFiles.length} 页)...`);
-
-  const index: EmbeddingIndex = {};
-
-  // 分批处理，每批 10 个（避免 API 限制）
-  const batchSize = 10;
-  for (let i = 0; i < allWikiFiles.length; i += batchSize) {
-    const batch = allWikiFiles.slice(i, i + batchSize);
-
-    // 收集文本
-    const texts: string[] = [];
-    for (const file of batch) {
-      const text = await getPageText(source, file);
-      texts.push(text || file.basename);
+function synchronize(app: App, settings: PenseaSettings, provider: LLMProvider, plugin: PenseaPlugin,
+                     rebuild: boolean, dirtyPaths?: ReadonlySet<string>): Promise<number> {
+  const signature = space(settings);
+  const revision = revisions.get(plugin);
+  const assertConfig = () => {
+    if (space(plugin.settings) !== signature || revisions.get(plugin) !== revision) {
+      throw new Error("Wiki 目录已更改或向量配置已变化，请重试");
     }
-
-    // 调用 embedding API
-    source.assertCurrent(batch);
-    const vectors = await provider.embed(texts);
-    source.assertCurrent(batch);
-
-    // 存入索引
-    for (let j = 0; j < batch.length; j++) {
-      const file = batch[j];
-      const cache = app.metadataCache.getFileCache(file);
-      const title = cache?.frontmatter?.title ?? file.basename;
-      index[file.path] = {
-        vector: vectors[j],
-        title: String(title),
-        updated: localDateStr(new Date(file.stat.mtime)),
-      };
-    }
-  }
-
-  await plugin.updatePluginData(data => {
-    source.assertCurrent();
-    data.embeddingIndex = index;
-  });
-  new Notice(`索引构建完成：${allWikiFiles.length} 页`);
-  return allWikiFiles.length;
-}
-
-// 增量更新：只处理新增/变更的页面
-export async function updateEmbeddingIndex(
-  app: App,
-  settings: ParaWavesSettings,
-  provider: LLMProvider,
-  plugin: PenseaPlugin,
-): Promise<number> {
-  const source = new WikiReadBatch(app, settings);
-  const existingIndex = await getEmbeddingIndex(plugin);
-  const indexPath = normalizePath(`${settings.wikiPath}/index.md`);
-  const allWikiFiles = app.vault.getMarkdownFiles().filter(
-    (f) => isWikiFile(f.path, settings.wikiPath) && f.path !== indexPath
-  );
-
-  // 找出需要更新的页面
-  const toUpdate: TFile[] = [];
-  for (const file of allWikiFiles) {
-    const existing = existingIndex[file.path];
-    const modifiedDate = localDateStr(new Date(file.stat.mtime));
-    if (!existing || existing.updated !== modifiedDate) {
-      toUpdate.push(file);
-    }
-  }
-
-  // 删除已不存在的页面
-  const wikiPaths = new Set(allWikiFiles.map((f) => f.path));
-  const removed = Object.keys(existingIndex).filter(path => !wikiPaths.has(path));
-
-  if (toUpdate.length === 0 && removed.length === 0) return 0;
-
-  // 分批 embedding
-  const updates: EmbeddingIndex = {};
-  const batchSize = 10;
-  for (let i = 0; i < toUpdate.length; i += batchSize) {
-    const batch = toUpdate.slice(i, i + batchSize);
-    const texts: string[] = [];
-    for (const file of batch) {
-      const text = await getPageText(source, file);
-      texts.push(text || file.basename);
-    }
-    source.assertCurrent(batch);
-    const vectors = await provider.embed(texts);
-    source.assertCurrent(batch);
-    for (let j = 0; j < batch.length; j++) {
-      const file = batch[j];
-      const cache = app.metadataCache.getFileCache(file);
-      const title = cache?.frontmatter?.title ?? file.basename;
-      updates[file.path] = {
-        vector: vectors[j],
-        title: String(title),
-        updated: localDateStr(new Date(file.stat.mtime)),
-      };
-    }
-  }
-
-  await plugin.updatePluginData(data => {
-    source.assertCurrent();
-    const index = (data.embeddingIndex ?? {}) as EmbeddingIndex;
-    for (const path of Object.keys(index)) {
-      if (path === indexPath || !isWikiFile(path, settings.wikiPath)
-          || !(app.vault.getAbstractFileByPath(path) instanceof TFile)) {
-        delete index[path];
+  };
+  const previous = pending.get(plugin) ?? Promise.resolve();
+  const task = previous.catch(() => {}).then(async () => {
+    assertConfig();
+    const source = new WikiReadBatch(app, settings);
+    const data = await plugin.readPluginData();
+    const storedMeta = data?.embeddingIndexMeta as Meta | undefined;
+    const compatible = storedMeta?.version === 2 && storedMeta.space === signature;
+    const old = (compatible && data?.embeddingIndex || {}) as Index;
+    let dimension = compatible && !rebuild ? storedMeta!.dimension : 0;
+    const files = app.vault.getMarkdownFiles().filter(f => isWikiContentPage(f.path, settings.wikiPath, settings.templatesPath));
+    const index: Index = Object.create(null);
+    const checked: Page[] = [], changed: Page[] = [];
+    let needsSave = !compatible || rebuild || files.length !== Object.keys(old).length;
+    for (const file of files) {
+      const entry = old[file.path];
+      const usable = !rebuild && entry && valid(entry.vector, dimension);
+      if (usable && dirtyPaths && !dirtyPaths.has(file.path) && entry.mtime === file.stat.mtime) {
+        index[file.path] = entry;
+        continue;
+      }
+      const page = await snapshot(app, source, file);
+      checked.push(page);
+      if (usable && entry.inputHash === page.inputHash) {
+        const {file: _file, path: _path, text: _text, ...info} = page;
+        index[page.path] = { ...info, vector: entry.vector };
+        if (entry.mtime !== page.mtime || entry.contentHash !== page.contentHash || entry.title !== page.title) needsSave = true;
+      } else {
+        changed.push(page);
+        needsSave = true;
       }
     }
-    data.embeddingIndex = Object.assign(index, updates);
+    if (!needsSave) return 0;
+
+    const assertFresh = async (pages: Page[]) => {
+      assertConfig();
+      source.assertCurrent();
+      for (const page of pages) {
+        if (page.file.stat.mtime !== page.mtime || (await snapshot(app, source, page.file)).contentHash !== page.contentHash) {
+          throw new Error("Wiki 正文已变化，请更新索引");
+        }
+      }
+      source.assertCurrent();
+      assertConfig();
+    };
+
+    for (let start = 0; start < changed.length; start += 10) {
+      const batch = changed.slice(start, start + 10);
+      await assertFresh(batch);
+      const vectors = await provider.embed(batch.map(page => page.text), "document", () => { assertConfig(); source.assertCurrent(); });
+      assertConfig();
+      source.assertCurrent();
+      if (vectors.length !== batch.length) throw new Error("向量服务返回的条数与请求不符");
+      dimension ||= vectors[0]?.length ?? 0;
+      for (const [i,page] of batch.entries()) {
+        if (!valid(vectors[i], dimension)) throw new Error("向量无效或维度已变化，请重建索引");
+        index[page.path] = {
+          title: page.title, mtime: page.mtime, contentHash: page.contentHash,
+          inputHash: page.inputHash, vector: vectors[i],
+        };
+      }
+    }
+    await plugin.updatePluginData(async current => {
+      await assertFresh(checked);
+      current.embeddingIndex = index;
+      current.embeddingIndexMeta = { version: 2, space: signature, dimension: files.length ? dimension : 0 };
+    });
+    return changed.length;
   });
-  return toUpdate.length;
+  pending.set(plugin, task);
+  return task;
 }
 
-// 语义搜索：返回最相关的 K 个页面路径
-export async function semanticSearch(
-  query: string,
-  provider: LLMProvider,
-  plugin: PenseaPlugin,
-  topK = 8,
-): Promise<{ path: string; title: string; score: number }[]> {
-  const index = await getEmbeddingIndex(plugin);
-  const entries = Object.entries(index).filter(([path]) => isWikiFile(path, plugin.settings.wikiPath));
-
-  if (entries.length === 0) return [];
-
-  // 查询文本 → 向量
-  const [queryVec] = await provider.embed([query]);
-
-  // 计算相似度并排序
-  const scored = entries.map(([path, entry]) => ({
-    path,
-    title: entry.title,
-    score: cosineSimilarity(queryVec, entry.vector),
-  }));
-
-  scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, topK);
+export async function buildEmbeddingIndex(app: App, settings: PenseaSettings, provider: LLMProvider, plugin: PenseaPlugin) {
+  const count = await synchronize(app, settings, provider, plugin, true);
+  new Notice(`Wiki 向量索引已重建，共 ${count} 页`);
+  return count;
 }
 
-function localDateStr(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+export function updateEmbeddingIndex(app: App, settings: PenseaSettings, provider: LLMProvider, plugin: PenseaPlugin,
+                                     dirtyPaths?: ReadonlySet<string>) {
+  return synchronize(app, settings, provider, plugin, false, dirtyPaths);
+}
+
+export async function semanticSearch(query: string, provider: LLMProvider, plugin: PenseaPlugin, topK = 8, beforeSend?: () => void) {
+  const signature = space(plugin.settings);
+  const revision = revisions.get(plugin);
+  const data = await plugin.readPluginData();
+  const meta = data?.embeddingIndexMeta as Meta | undefined;
+  if (meta?.version !== 2 || meta.space !== signature) return [];
+  const index = (data?.embeddingIndex ?? {}) as Index;
+  const entries = Object.entries(index).filter(([path, entry]) =>
+    isWikiContentPage(path, plugin.settings.wikiPath, plugin.settings.templatesPath) && entry && valid(entry.vector, meta.dimension));
+  if (!entries.length) return [];
+  const check = () => {
+    beforeSend?.();
+    if (signature !== space(plugin.settings) || revisions.get(plugin) !== revision) throw new Error("向量配置已变化");
+  };
+  check();
+  const [vector] = await provider.embed([query], "query", check);
+  if (signature !== space(plugin.settings) || revisions.get(plugin) !== revision) return [];
+  if (!valid(vector, meta.dimension)) throw new Error("查询向量维度与索引不符");
+  return entries.map(([path, entry]) => ({ path, title: entry.title, score: cosineSimilarity(entry.vector, vector) }))
+    .sort((a, b) => b.score - a.score || a.path.localeCompare(b.path)).slice(0, topK);
 }

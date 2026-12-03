@@ -40,7 +40,7 @@ AI 读取 Inbox，自动分类、生成摘要、写入知识库。扔进去就�
 
 ### 笔记之间不再孤立
 
-对知识库直接提问，AI 检索相关页面综合回答。还能自动检测矛盾、孤儿页面、过时信息。
+用中文提问、在同一窗口追问，点击答案标出的笔记名称即可打开对应笔记。健康检查在本地查孤儿页和断链。需要时可另用 AI 对照相关页面的矛盾与时效。
 
 ### 日记、周报、归档一条龙
 
@@ -123,29 +123,15 @@ Pensea: 初始化 Vault 结构
 - **今日概览**：月历 + 今日任务进度
 - **每日宣言**：每日一条易经卦辞
 
-### 第三步：配置 LLM（可选）
+### 第三步：配置 Chat（可选）
 
-设置 → Pensea → LLM 配置：
+打开 **设置 → Pensea**，选择 **DeepSeek**、填入该服务的 Key，点 **测试 Chat**。只配这一项就能处理 Inbox、使用写作助手和 Wiki 问答。使用 Ollama 或 LM Studio 时，先在本机加载模型，填写服务显示的模型 ID。
 
-1. **选择提供商**：下拉菜单选择，自动填充地址和模型
-2. **填入 API Key**，确认 API 地址指向你要使用的服务。
-3. **点击测试**，插件会向该地址发送密钥和一条固定的测试消息。
+**Chat 预设**包括 DeepSeek、硅基流动、阿里百炼、智谱 GLM 通用 PaaS、Kimi、火山豆包、MiniMax、腾讯 TokenHub、百度千帆、阶跃星辰、Ollama、LM Studio、OpenAI、Claude、Gemini，也可以填写自定义兼容地址。百炼需要填写自己的业务空间 ID。已有库继续使用原来保存的地址、模型与密钥。
 
-支持的提供商：
+**Wiki 检索默认在本地进行。** 中文问题可匹配标题、别名、标签、可见正文和双链邻页。需要语义匹配时，再展开 Embedding 设置。可选硅基流动的 `BAAI/bge-m3`（免费推荐）、百炼的 `qwen3.7-text-embedding-flash`、智谱的 `embedding-3`、本地 Ollama / LM Studio 的 `bge-m3`，也支持 OpenAI、Gemini 和自定义兼容服务。**测试 Embedding** 单独验证向量服务，本机免密服务可直接测试。向量服务超时，本轮问答继续使用本地检索。
 
-| 提供商 | 说明 |
-|--------|------|
-| OpenAI | GPT-4o-mini / GPT-4o 等 |
-| DeepSeek | 国产，性价比高 |
-| Kimi（月之暗面） | 长文本能力强 |
-| MiniMax | 国产 |
-| GLM（智谱） | ChatGLM 系列 |
-| Ollama | 本地部署，免费 |
-| Claude（Anthropic） | 需单独配置 |
-| Gemini（Google） | 需单独配置 |
-| 自定义 | 填入任意 OpenAI 兼容地址 |
-
-不配置 LLM 也可以使用：看板、日历、复习、周报、归档全部离线运行。
+网页剪藏可以直接保存到 Inbox，随后用「Wiki: 处理 Inbox」归档。[Obsidian Web Clipper](https://obsidian.md/clipper)
 
 ### 日常使用流程
 
@@ -181,7 +167,7 @@ Pensea: 初始化 Vault 结构
 
 - 命令面板 → `Pensea: Wiki: 提问`
 - 在对话框中输入问题，AI 从知识库中检索并回答
-- 回答中的 `[[双链]]` 可以直接点击跳转
+- 点击回答里的来源链接打开原笔记，可以在当前窗口继续追问，也可以保存带来源链接的问答。
 
 ---
 
@@ -195,12 +181,13 @@ Pensea: 初始化 Vault 结构
 | `为当前项目新建会议记录` | 生成带项目链接的会议记录 | 否 |
 | `从选区提炼概念卡片` | 在 Inbox 创建有来源的概念卡片 | 否 |
 | `打开 Sparks 看板` | 侧边栏看板 | 否 |
-| `测试 LLM 连接` | 验证 API 配置 | 是 |
+| `测试 Chat 连接` | 验证 API 配置 | 是 |
 | `复习到期卡片` | 间隔重复复习 | 否 |
 | `Wiki: 处理 Inbox` | AI 归档 Inbox | 是 |
 | `Wiki: 提问` | 对知识库问答 | 是 |
-| `Wiki: 健康检查` | 检测知识库问题 | 是 |
-| `重建 Embedding 索引` | 语义搜索索引 | 是 |
+| `Wiki: 健康检查（离线结构）` | 查孤儿页和断链，更新报告并保护批注 | 否 |
+| `Wiki: AI 核对矛盾与过时表述` | 对照相关页与证据摘录 | 是 |
+| `重建 Wiki Embedding 索引` | 重建可选语义索引 | 仅需向量服务 |
 | `整理笔记排版` | AI 整理排版 | 是 |
 | `继续写` | AI 续写 | 是 |
 | `智能命名当前笔记` | AI 生成文件名 | 是 |
@@ -216,21 +203,21 @@ Pensea: 初始化 Vault 结构
 A：可以。看板、日历、复习、周报、归档全部离线可用。AI 功能（Inbox 处理、Wiki 问答、排版、续写）是可选增强。
 
 **Q：推荐用哪个 AI 提供商？**
-A：DeepSeek 性价比最高，国内直连无需翻墙。Ollama 完全免费但需要本地部署。OpenAI 效果最好但需翻墙。
+A：首次使用推荐 DeepSeek。需要在本机处理笔记时，可选已加载模型的 Ollama 或 LM Studio。
 
 **配置 AI 后，密钥和笔记会发到哪里？**
 
-Pensea 将密钥保存在当前仓库的插件设置中。OpenAI 兼容服务通过 `Authorization` 请求头认证，Claude 聊天通过 `x-api-key` 请求头认证，Gemini 通过 URL 的 `key` 参数认证。
+Pensea 将密钥保存在当前仓库的插件设置中。OpenAI 兼容服务通过 `Authorization` 请求头认证，Claude 聊天通过 `x-api-key` 请求头认证，Gemini 通过 `x-goog-api-key` 请求头认证。
 
-使用 OpenAI 兼容服务或 Claude 聊天时，可以单独指定向量服务。向量地址的协议、主机和端口都与聊天地址相同时，向量密钥留空可复用聊天密钥。其他云端地址须填写该服务的专用密钥。对于不同源的本机回环地址（如 `http://localhost:11434`），留空会发送免认证请求。Gemini 向量请求使用聊天地址和密钥。Wiki 索引、问答和健康检查只选取配置的 Wiki 目录及其子目录内的笔记。使用语义检索时，向量服务也会收到你的问题。
+聊天与向量服务可独立配置。只有协议、主机、端口和凭证范围一致时，才可复用聊天密钥。其他云端向量地址须使用专用密钥。本机回环地址可免密。仅配置聊天的旧库升级后仍使用本地中文检索。启用向量后，所选向量服务会收到待索引摘录和语义查询文本（追问可能包含上轮主题）。
 
 | 功能 | 发送的内容 |
 |------|------------|
 | 排版、续写、选区改写 | 排版发送整篇笔记，续写发送光标前的文字及光标后的字数，润色等选区操作发送选中文字。 |
-| 处理 Inbox | 逐篇发送要归档的 Markdown 笔记全文。 |
-| Wiki 问答、健康检查 | 问答发送问题，并在有检索结果时附上索引摘录、相关页标题和摘录。健康检查发送 Wiki 页面的路径和摘录。 |
+| 处理 Inbox | 逐篇发送待归档笔记的正文，过滤 YAML、注释和空占位。 |
+| Wiki 问答、健康检查 | 问答发送问题、入选页面的标题/路径/证据摘录，追问时可带本窗口相关的近期对话。离线结构检查没有网络请求。主动选择 AI 核对时，发送选中的相关页面路径和摘录。 |
 | 智能命名 | 发送笔记正文开头最多 1,000 个字符。插件启动时已配置 AI 的情况下，编辑 `Untitled` 等默认名称的笔记也可能自动触发命名。 |
-| Wiki 向量索引 | 发送每个待索引页面的正文开头最多 800 个字符，正文为空时发送文件名。创建或编辑 Wiki 页面也可能自动触发索引更新。 |
+| Wiki 向量索引 | 发送每个待索引页面的正文开头最多 800 个字符，正文为空时发送文件名。启用向量后，启动插件、创建、编辑、移动或删除页面会触发增量核对。正文超出摘录长度的内容仍参与本地全文检索。 |
 
 **Q：数据存在哪里？**
 A：笔记以 Markdown 文件保存在仓库中，复习记录保存在插件数据中。API Key 留空时，看板、灵感和复习等功能都在本地运行。
@@ -302,7 +289,7 @@ AI reads your inbox, classifies notes, writes summaries, and files them into the
 
 ### Notes connect to each other
 
-Ask questions against your knowledge base — AI retrieves relevant pages and synthesizes answers. Detects contradictions, orphan pages, and stale claims automatically.
+Ask in Chinese, follow up in the same window and click a cited page title to read the original note. A local check finds orphan pages and broken links. Run the optional AI check to compare related pages for conflicting or outdated claims.
 
 ### Journal, weekly reports, archival — handled
 
@@ -358,9 +345,11 @@ The plugin works with your current theme. For the companion theme, search for **
 
 1. **Initialize**: Command palette (`Ctrl/Cmd + P`) → `Pensea: 初始化 Vault 结构`
 2. Run `Pensea: 打开 Sparks 看板` to open the board. Type your first idea in the Sparks field and press Enter. Select **开始使用 ✓** on the welcome card. This works offline.
-3. To use AI, choose your provider under **Settings → Pensea**, check the API address, and enter its key. Testing the connection sends the key and a fixed test message to that address.
+3. For Wiki Q&A or writing, choose **DeepSeek** under **Settings → Pensea**, enter its key and select **Test Chat**. Local Chinese full-text search ranks titles, aliases, tags, visible passages and linked pages. Follow up in the same window or save an answer with links to the cited notes.
 
-Supported providers: OpenAI · DeepSeek · Kimi · MiniMax · GLM · Ollama · Claude · Gemini · Custom
+Chat presets include DeepSeek, SiliconFlow, Alibaba Model Studio, Zhipu GLM general PaaS, Kimi, Volcengine, MiniMax, Tencent TokenHub, Baidu Qianfan, StepFun, Ollama, LM Studio, OpenAI, Claude and Gemini. Custom compatible endpoints are supported.
+
+Optional embeddings are off by default. To add semantic retrieval, expand the Embedding settings and choose SiliconFlow BAAI/bge-m3, Alibaba, Zhipu, a local model, OpenAI, Gemini or a compatible endpoint. Test Embedding runs independently of Chat. A slow vector query falls back to local retrieval. You can save web clippings to the Inbox with [Obsidian Web Clipper](https://obsidian.md/clipper).
 
 All core features work offline without LLM configuration.
 
@@ -372,21 +361,21 @@ All core features work offline without LLM configuration.
 A: Yes. Kanban, calendar, spaced repetition, weekly reports, archival all work offline.
 
 **Q: Which AI provider do you recommend?**
-A: DeepSeek for best value. Ollama for free local use. OpenAI for best quality.
+A: Start with DeepSeek, or use Ollama / LM Studio to keep model requests on your computer.
 
 **Where do my key and notes go when I use AI?**
 
-Pensea stores keys in the plugin settings in your vault. OpenAI-compatible services use the `Authorization` header, Claude chat uses the `x-api-key` header, and Gemini uses the `key` query parameter in the URL.
+Pensea stores keys in the plugin settings in your vault. OpenAI-compatible services use the `Authorization` header, Claude chat uses the `x-api-key` header, and Gemini uses the `x-goog-api-key` header.
 
-With an OpenAI-compatible or Claude chat provider, you can set a separate embedding endpoint. Leaving its key blank reuses your chat key only when the scheme, host and port match. Other cloud endpoints require their own key. A loopback endpoint on a different origin, such as `http://localhost:11434`, can receive requests without authentication. Gemini uses the chat endpoint and key for embeddings. Wiki indexing, Q&A and health checks select notes from the configured Wiki folder and its subfolders. When Wiki Q&A uses semantic search, the embedding service also receives your question.
+Chat and embedding endpoints are independent. A blank embedding key reuses a chat key only within the same scheme, host, port and credential scope. Other remote services require a separate key. Loopback servers can operate without a key. When enabled, the vector service also receives semantic queries, which may include the topic of a follow-up.
 
 | Feature | Content sent |
 |---------|--------------|
 | Writing tools | Formatting sends the whole note. Continue writing sends the text before the cursor and the number of characters after it. Selection tools such as polish send the selected text. |
-| Process Inbox | The full text of each Markdown note being processed. |
-| Wiki Q&A and health check | Q&A sends your question and, when pages are found, an index excerpt and relevant page titles and excerpts. The health check sends Wiki page paths and excerpts. |
+| Process Inbox | The body of each note, excluding frontmatter, comments and empty placeholders. |
+| Wiki Q&A and health check | Q&A sends the question and selected page titles, paths and passages. Follow-ups can include recent relevant turns. Structural checks run offline. An explicit AI check sends related page paths and excerpts. |
 | Smart naming | Up to the first 1,000 characters of the note body. If AI is configured when the plugin loads, editing a note with a generic name such as `Untitled` can trigger this automatically. |
-| Wiki embedding index | Up to the first 800 characters of each indexed page body, or the filename if the excerpt is empty. Creating or editing a Wiki page can trigger an index update automatically. |
+| Wiki embedding index | Up to the first 800 characters of each indexed page body, or the filename if the excerpt is empty. When enabled, embeddings are reconciled on startup and on file changes. Local full-text retrieval also covers text beyond the excerpt. |
 
 **Q: Does it work on mobile?**
 A: Yes. Responsive layout with long-press support. Copy plugin files to your mobile vault's `.obsidian/plugins/pensea/` directory.

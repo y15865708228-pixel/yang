@@ -1,5 +1,5 @@
 import { App, TFile, stringifyYaml, normalizePath } from "obsidian";
-import type { ParaWavesSettings } from "../types";
+import type { PenseaSettings } from "../types";
 import { ensureFolder, readVaultTemplate, renderTemplate, vaultPath } from "../init/templates";
 import { addNoteLinks, hasNoteLink, noteProperties, parseProperties, projectStatus, relationValues, resolveNoteLink, splitNote } from "../init/note-properties";
 import { localDateStr } from "../daily/daily-note";
@@ -25,7 +25,7 @@ function live(app: App, file: TFile): boolean {
   return app.vault.getAbstractFileByPath(file.path) === file;
 }
 
-export async function renderFlowNote(app: App, settings: ParaWavesSettings, kind: FlowKind, path: string, context: Context): Promise<string> {
+export async function renderFlowNote(app: App, settings: PenseaSettings, kind: FlowKind, path: string, context: Context): Promise<string> {
   const template = await readVaultTemplate(app, settings, kind);
   const { yaml, body } = splitNote(template);
   const date = localDateStr(new Date());
@@ -71,7 +71,7 @@ export function relatedAreas(app: App, value: unknown, origin: TFile): TFile[] {
   return relationValues(value).map(raw => resolveNoteLink(app, raw, origin.path)).filter((file): file is TFile => !!file);
 }
 
-export async function captureNote(app: App, settings: ParaWavesSettings, kind: "灵感卡片" | "概念卡片", text: string, source?: TFile): Promise<TFile> {
+export async function captureNote(app: App, settings: PenseaSettings, kind: "灵感卡片" | "概念卡片", text: string, source?: TFile): Promise<TFile> {
   if (!text.trim()) throw new Error("请先输入或选中要保存的内容");
   const dir = kind === "灵感卡片" ? settings.sparksPath : settings.inboxPath;
   const name = flowName(text);
@@ -84,7 +84,7 @@ export async function captureNote(app: App, settings: ParaWavesSettings, kind: "
 
 type OwnerCheck = (fields: Record<string, unknown>, candidate: TFile) => boolean;
 
-export async function createRelated(app: App, settings: ParaWavesSettings, kind: FlowKind, path: string, context: Context, belongs: OwnerCheck): Promise<TFile> {
+export async function createRelated(app: App, settings: PenseaSettings, kind: FlowKind, path: string, context: Context, belongs: OwnerCheck): Promise<TFile> {
   const existing = app.vault.getAbstractFileByPath(path);
   if (existing) {
     if (existing instanceof TFile && belongs(await noteProperties(app, existing), existing)) return existing;
@@ -100,7 +100,7 @@ export async function createRelated(app: App, settings: ParaWavesSettings, kind:
   }
 }
 
-export async function createProjectRecord(app: App, settings: ParaWavesSettings, project: TFile, kind: "项目复盘" | "会议记录"): Promise<TFile> {
+export async function createProjectRecord(app: App, settings: PenseaSettings, project: TFile, kind: "项目复盘" | "会议记录"): Promise<TFile> {
   if (project.path.startsWith(normalizePath(settings.templatesPath) + "/")) throw new Error("请打开实际的项目计划");
   const properties = await noteProperties(app, project);
   if (!projectStatus(properties)) throw new Error("请先打开需要记录的项目计划");

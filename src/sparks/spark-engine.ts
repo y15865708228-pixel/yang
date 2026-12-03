@@ -2,7 +2,7 @@ import { App, TFile, TFolder, normalizePath, parseYaml } from "obsidian";
 import { addNoteLinks, hasNoteLink, noteProperties } from "../init/note-properties";
 import { ensureFolder, hasEditorConflict } from "../init/templates";
 import { createRelated, flowName, relatedAreas } from "./flow-notes";
-import type { ParaWavesSettings, Spark, SparkStatus } from "../types";
+import type { PenseaSettings, Spark, SparkStatus } from "../types";
 
 const SPARK_STATUSES: SparkStatus[] = ["🫧待孵化", "🔥孵化中", "✅准备好", "📋已立项", "❌已放弃"];
 
@@ -24,7 +24,7 @@ function sparkStatus(fm: Record<string, unknown>): SparkStatus | undefined {
 }
 
 // 扫描 vault 中所有灵感卡片
-export async function scanSparks(app: App, settings: ParaWavesSettings): Promise<Spark[]> {
+export async function scanSparks(app: App, settings: PenseaSettings): Promise<Spark[]> {
   const sparks: Spark[] = [];
   const folder = app.vault.getAbstractFileByPath(normalizePath(settings.sparksPath));
   if (!folder || !(folder instanceof TFolder)) return sparks;
@@ -80,7 +80,7 @@ function displayRelation(value: unknown): string {
 }
 
 // 检测过期
-export function isStale(spark: Spark, settings: ParaWavesSettings): "none" | "hatch" | "incubate" {
+export function isStale(spark: Spark, settings: PenseaSettings): "none" | "hatch" | "incubate" {
   if (spark.status === "🫧待孵化" && spark.staleDays > settings.staleThresholdHatch) {
     return "hatch";
   }
@@ -107,7 +107,7 @@ export async function updateSparkStatus(
   });
 }
 
-export async function promoteSpark(app: App, settings: ParaWavesSettings, spark: Spark): Promise<TFile | undefined> {
+export async function promoteSpark(app: App, settings: PenseaSettings, spark: Spark): Promise<TFile | undefined> {
   const source = app.vault.getAbstractFileByPath(spark.filePath);
   if (!(source instanceof TFile)) throw new Error("找不到原灵感卡片");
   const fields = await noteProperties(app, source);

@@ -1,12 +1,13 @@
+import { promptForAISettings } from "../settings";
 import { openDailyNote } from "../daily/daily-note";
 import { journalTasks } from "../daily/tasks";
 import { ItemView, WorkspaceLeaf, Menu, Notice, TFile, normalizePath, MarkdownView } from "obsidian";
-import type { Spark, SparkStatus, ParaWavesSettings, PenseaPlugin } from "../types";
+import type { Spark, SparkStatus, PenseaSettings, PenseaPlugin } from "../types";
 import { captureNote } from "./flow-notes";
 import { scanSparks, isStale, promoteSpark, updateSparkStatus } from "./spark-engine";
 import { processInbox } from "../wiki/ingest";
 import { lintWiki } from "../wiki/lint";
-import { isWikiFile } from "../wiki/wiki-path";
+import { isWikiContentPage } from "../wiki/wiki-path";
 import { collectWeeklyStats, generateWeeklyReport } from "../weekly/weekly-report";
 import { getSRSData, buildReviewQueue } from "../srs/review-scheduler";
 import { ReviewModal } from "../srs/review-modal";
@@ -47,7 +48,7 @@ export class SparksView extends ItemView {
     this.plugin = plugin;
   }
 
-  private get settings(): ParaWavesSettings { return this.plugin.settings; }
+  private get settings(): PenseaSettings { return this.plugin.settings; }
 
   getViewType(): string { return SPARKS_VIEW_TYPE; }
   getDisplayText(): string { return "Pensea"; }
@@ -83,7 +84,7 @@ export class SparksView extends ItemView {
       this.dueReviews = queue.length;
     } catch { this.dueReviews = 0; }
     this.wikiTotal = this.app.vault.getMarkdownFiles().filter(
-      (f) => isWikiFile(f.path, this.settings.wikiPath)
+      (f) => isWikiContentPage(f.path, this.settings.wikiPath, this.settings.templatesPath)
     ).length;
     this.render();
   }
@@ -523,7 +524,7 @@ export class SparksView extends ItemView {
   // ─── 快捷操作执行 ───
 
   private async doIngest() {
-    if (!this.provider) { new Notice("请先在设置中配置 LLM"); return; }
+    if (!this.provider) { promptForAISettings(this.app); return; }
     this.busy = true;
     try {
       this.setStatus("📥 正在扫描 Inbox...");
@@ -560,11 +561,10 @@ export class SparksView extends ItemView {
   }
 
   private async doLint() {
-    if (!this.provider) { new Notice("请先在设置中配置 LLM"); return; }
     this.busy = true;
     try {
       this.setStatus("🔍 正在扫描 Wiki 页面...");
-      await lintWiki(this.app, this.settings, this.provider);
+      await lintWiki(this.app, this.settings);
       this.setStatus("✅ 健康检查完成，详见 lint-report.md", "done");
       setTimeout(() => this.clearStatus(), 3000);
     } catch (e: unknown) {
@@ -593,7 +593,7 @@ export class SparksView extends ItemView {
   }
 
   private async doFormat() {
-    if (!this.provider) { new Notice("请先在设置中配置 LLM"); return; }
+    if (!this.provider) { promptForAISettings(this.app); return; }
     const { editor, view } = this.getActiveEditor() ?? {};
     if (!editor || !view) { this.setStatus("❌ 请先打开一个笔记", "error"); return; }
     this.busy = true;
@@ -614,7 +614,7 @@ export class SparksView extends ItemView {
   }
 
   private async doContinue() {
-    if (!this.provider) { new Notice("请先在设置中配置 LLM"); return; }
+    if (!this.provider) { promptForAISettings(this.app); return; }
     const { editor, view } = this.getActiveEditor() ?? {};
     if (!editor || !view) { this.setStatus("❌ 请先打开一个笔记", "error"); return; }
     this.busy = true;

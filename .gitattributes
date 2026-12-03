@@ -1,0 +1,2 @@
+# Keep embedded Markdown identical across Windows, macOS and Linux builds.
+src/init/stock-templates/*.md text eol=lf
