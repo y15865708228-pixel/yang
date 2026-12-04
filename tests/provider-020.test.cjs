@@ -12,7 +12,7 @@ const bundle = buildSync({
 
 function fixture(reply, extra = {}) {
   const requests = [];
-  const host = { PluginSettingTab: class {}, Modal: class {}, ...extra,
+  const host = { PluginSettingTab: class {}, Modal: class {}, requireApiVersion: () => false, ...extra,
     requestUrl: async req => {
       const body = JSON.parse(req.body);
       requests.push({ ...req, body });
@@ -228,6 +228,7 @@ test("settings default to a folded vector section; shortcuts focus it, and both 
 
 test("1.13+ settings index real provider fields and focus optional vector controls on demand", async () => {
   const f = fixture(() => { throw new Error("unexpected service request"); }, {
+    requireApiVersion: version => version === "1.13.0",
     PluginSettingTab: class {
       constructor(app) { this.app = app; }
       update() { this.definitions = this.getSettingDefinitions(); }

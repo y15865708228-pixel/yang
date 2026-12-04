@@ -1,8 +1,8 @@
 {
 	"id": "pensea",
 	"name": "Pensea",
-	"version": "0.2.0-rc2",
-	"minAppVersion": "1.1.7",
+	"version": "0.2.0",
+	"minAppVersion": "1.4.4",
 	"description": "PARA-based knowledge management with idea flow, spaced repetition, and LLM-powered wiki.",
 	"author": "odo",
 	"authorUrl": "https://github.com/y15865708228-pixel",

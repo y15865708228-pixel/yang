@@ -8,7 +8,7 @@ import type { PenseaSettings, Spark, SparkStatus } from "../types";
 const SPARK_STATUSES: SparkStatus[] = ["🫧待孵化", "🔥孵化中", "✅准备好", "📋已立项", "❌已放弃"];
 
 export function isSparkStatus(val: string): val is SparkStatus {
-  return SPARK_STATUSES.includes(val as SparkStatus);
+  return SPARK_STATUSES.some(status => status === val);
 }
 
 function sparkStatus(fm: Record<string, unknown>): SparkStatus | undefined {

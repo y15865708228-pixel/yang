@@ -135,3 +135,25 @@ test("clearing the chat key disables the provider during the same session", asyn
   await plugin.saveSettings();
   assert.equal(plugin.llmProvider, null);
 });
+
+test("opening the dashboard reveals deferred leaves or expands only their original side on older hosts", async t => {
+  const plugin = new Plugin();
+  let root;
+  const events = [];
+  const leftSplit = { expand() { events.push("left"); } };
+  const rightSplit = { expand() { events.push("right"); } };
+  const leaf = { getRoot: () => root };
+  const workspace = {
+    leftSplit, rightSplit,
+    getLeavesOfType: () => [leaf],
+    setActiveLeaf(target, options) { assert.equal(target, leaf); assert.equal(options.focus, true); events.push("focus"); },
+    async revealLeaf(target) { assert.equal(target, leaf); events.push("reveal"); },
+  };
+  plugin.app = { workspace };
+  obsidian.requireApiVersion = () => false;
+  t.after(() => { delete obsidian.requireApiVersion; });
+  for (root of [rightSplit, leftSplit, {}]) await plugin.openSparks();
+  obsidian.requireApiVersion = version => version === "1.7.2";
+  await plugin.openSparks();
+  assert.deepEqual(events, ["right", "focus", "left", "focus", "focus", "reveal"]);
+});

@@ -656,7 +656,7 @@ body {
   outline-offset: 1px;
 }
 .pw-sparks-row .pw-sparks-project { flex-shrink: 0; }
-.pw-daily-task:has(.pw-daily-task-check) {
+.pw-daily-task:not(.pw-daily-task-all-done) {
   display: flex;
   align-items: center;
   gap: 6px;

@@ -1,4 +1,4 @@
-import { App, Modal, Notice, PluginSettingTab, Setting, TextComponent } from "obsidian";
+import { App, Modal, Notice, PluginSettingTab, Setting, TextComponent, requireApiVersion } from "obsidian";
 import type { SettingDefinitionItem } from "obsidian";
 import type PenseaPlugin from "./main";
 import { DEFAULT_SETTINGS } from "./types";
@@ -53,9 +53,9 @@ export class PenseaSettingTab extends PluginSettingTab {
     if (section === "embedding") {
       this.vectorOpen = true;
       if (this.embeddingDetails) this.embeddingDetails.open = true;
-      else if (typeof this.update === "function") {
+      else {
         this.directVector = true;
-        this.update();
+        this.refreshSettings();
       }
     }
     const field = section === "embedding" ? this.embeddingField : this.chatField;
@@ -71,8 +71,8 @@ export class PenseaSettingTab extends PluginSettingTab {
   }
 
   private refreshSettings(): void {
-    if (typeof this.update === "function") this.update();
-    else this.display();
+    if (requireApiVersion("1.13.0")) this.update();
+    else this.renderLegacySettings();
   }
 
   getSettingDefinitions(): SettingDefinitionItem[] {
@@ -92,6 +92,10 @@ export class PenseaSettingTab extends PluginSettingTab {
 
   // Earlier app versions render the same fields with native details/summary disclosures.
   display(): void {
+    this.renderLegacySettings();
+  }
+
+  private renderLegacySettings(): void {
     const { containerEl } = this;
     containerEl.empty();
     const render = (container: HTMLElement, item: Group | Page | Field): void => {
@@ -158,7 +162,7 @@ export class PenseaSettingTab extends PluginSettingTab {
     const chatPreset = chatPresets.find(p => matchesPreset(p, config.baseURL));
     const changedModel = !!chatPreset?.model && chatPreset.model !== config.model;
     chat.push({ name: "Chat 服务", render: row => { row.addDropdown(dd => {
-      chatPresets.forEach(p => dd.addOption(p.id, p.label));
+      for (const p of chatPresets) dd.addOption(p.id, p.label);
       dd.addOption("custom", "自定义兼容服务").setValue(chatPreset?.id ?? "custom");
       this.chatField = dd.selectEl;
       dd.onChange(async id => {
@@ -218,7 +222,7 @@ export class PenseaSettingTab extends PluginSettingTab {
     const vectorPreset = embeddingPresets.find(p => matchesPreset(p, vectorAddress) && p.model === config.embeddingModel);
     vector.push({ name: "检索方式", render: row => { row.addDropdown(dd => {
       dd.addOption("off", "不启用（使用内置中文全文与双链检索 — 推荐）");
-      embeddingPresets.forEach(p => dd.addOption(p.id, p.label));
+      for (const p of embeddingPresets) dd.addOption(p.id, p.label);
       dd.addOption("custom", "自定义兼容服务");
       dd.setValue(enabled ? vectorPreset?.id ?? "custom" : "off");
       this.embeddingField = dd.selectEl;

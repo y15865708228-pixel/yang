@@ -1,4 +1,4 @@
-import { MarkdownView, Notice, Plugin, WorkspaceLeaf, TFile, addIcon } from "obsidian";
+import { MarkdownView, Notice, Plugin, WorkspaceLeaf, TFile, addIcon, requireApiVersion } from "obsidian";
 import { DEFAULT_SETTINGS } from "./types";
 import type { PenseaSettings } from "./types";
 import { asRecord, isRecord } from "./utils/records";
@@ -430,7 +430,14 @@ export default class PenseaMainPlugin extends Plugin {
     const leaf = existing ?? workspace.getRightLeaf(false);
     if (!leaf) return;
     if (!existing) await leaf.setViewState({ type: SPARKS_VIEW_TYPE, active: true });
-    await workspace.revealLeaf(leaf);
+    if (requireApiVersion("1.7.2")) {
+      await workspace.revealLeaf(leaf);
+    } else {
+      const root = leaf.getRoot();
+      if (root === workspace.leftSplit) workspace.leftSplit.expand();
+      if (root === workspace.rightSplit) workspace.rightSplit.expand();
+      workspace.setActiveLeaf(leaf, { focus: true });
+    }
   }
 
   private async captureSelection(kind: "灵感卡片" | "概念卡片", text: string, source: TFile) {
