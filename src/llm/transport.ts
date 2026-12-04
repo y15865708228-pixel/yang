@@ -1,4 +1,5 @@
 import { requestUrl } from "obsidian";
+import { asRecord, isRecord } from "../utils/records";
 
 export function parseBase(value: string): URL | null {
   try {
@@ -39,7 +40,7 @@ export function bearer(key?: string): Record<string, string> {
   return key?.trim() ? { Authorization: "Bearer " + key.trim() } : {};
 }
 
-export async function postJson(url: string, headers: Record<string, string>, body: unknown, operation: string) {
+export async function requestApi(url: string, headers: Record<string, string>, body: unknown, operation: string) {
   let response;
   try {
     response = await requestUrl({ url, method: "POST", headers: { "Content-Type": "application/json", ...headers },
@@ -54,9 +55,15 @@ export async function postJson(url: string, headers: Record<string, string>, bod
     if (response.status >= 500) detail = "服务暂不可用，请稍后重试。";
     throw new Error(operation + " HTTP " + response.status + " · " + detail);
   }
-  let result;
+  return response;
+}
+
+export async function postJson(url: string, headers: Record<string, string>, body: unknown, operation: string) {
+  const response = await requestApi(url, headers, body, operation);
+  let result: unknown;
   try { result = response.json; } catch { throw new Error(operation + "响应不是有效 JSON。"); }
-  if (!result || result.error || (result.base_resp?.status_code != null && result.base_resp.status_code !== 0)) {
+  const status = isRecord(result) ? asRecord(result.base_resp).status_code : undefined;
+  if (!isRecord(result) || result.error || (status != null && status !== 0)) {
     throw new Error(operation + "服务未返回有效结果，请核对模型和账户状态。");
   }
   return result;

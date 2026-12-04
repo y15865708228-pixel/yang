@@ -1,3 +1,4 @@
+import { asRecord } from "../utils/records";
 import { parseYaml, TFile, TFolder } from "obsidian";
 import type { App, TAbstractFile } from "obsidian";
 import type { PenseaSettings, ReviewData, ReviewCard, PenseaPlugin } from "../types";
@@ -253,14 +254,14 @@ function parseReviewSource(content: string, hasWholeNoteHistory: boolean): Revie
   let monthlyArchive = false;
   if (header) {
     try {
-      const properties = parseYaml(header[1]);
+      const properties = asRecord(parseYaml(header[1]));
       monthlyArchive = properties?.type === "月度汇总";
       for (const value of [properties?.review_stage, properties?.stage]) {
         const candidate = typeof value === "string" ? value.trim() : "";
         if (candidate === "复习" || candidate === "费曼") { stage = candidate; break; }
       }
     } catch {
-      // Independently authored flashcards remain usable in notes with malformed frontmatter.
+      stage = ""; // Grade independently authored flashcards even when the frontmatter is malformed.
     }
   }
   const source: ReviewSource = { stage, cards: [] };
@@ -297,7 +298,7 @@ export async function buildReviewQueue(
   const templatesRoot = settings.templatesPath.replace(/[\\/]+/g, "/").replace(/^\/|\/$/g, "");
   for (const { file, filePath } of files) {
     if (templatesRoot && filePath.startsWith(templatesRoot + "/")) continue;
-    if (filePath.startsWith(".obsidian/")) continue;
+    if (filePath.startsWith(app.vault.configDir + "/")) continue;
 
     const source = await readReviewSource(app, file, !!srsData[filePath]);
     const { stage, preview } = source;

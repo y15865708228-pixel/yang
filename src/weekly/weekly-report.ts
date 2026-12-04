@@ -1,4 +1,4 @@
-import { App, Notice, normalizePath, TFile } from "obsidian";
+import { App, Notice, normalizePath, TFile, TFolder } from "obsidian";
 import type { PenseaSettings, WeeklyStats, SparkStatus, PenseaPlugin } from "../types";
 import { scanSparks } from "../sparks/spark-engine";
 import { getSRSData } from "../srs/review-scheduler";
@@ -33,8 +33,8 @@ export async function collectWeeklyStats(
   const inboxPath = normalizePath(settings.inboxPath);
   const inboxFolder = app.vault.getAbstractFileByPath(inboxPath);
   let inboxRemaining = 0;
-  if (inboxFolder) {
-    for (const child of (inboxFolder as any).children ?? []) {
+  if (inboxFolder instanceof TFolder) {
+    for (const child of inboxFolder.children) {
       if (child instanceof TFile && child.extension === "md") inboxRemaining++;
     }
   }
@@ -194,7 +194,7 @@ export async function generateWeeklyReport(
         if (latest?.[0] !== last?.[0]) throw changedBlock;
         if (!latest && hasUnmarkedStatistics(current)) throw changedBlock;
         if (latest) {
-          return current.slice(0, latest.index) + block + current.slice(latest.index! + latest[0].length);
+          return current.slice(0, latest.index) + block + current.slice(latest.index + latest[0].length);
         }
         // A handwritten report without pre-existing statistics retains all its original sections.
         return current + "\n\n" + block + "\n";

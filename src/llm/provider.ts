@@ -1,7 +1,8 @@
+import { asRecord } from "../utils/records";
 import type { LLMConfig, LLMMessage } from "../types";
 import { embedTexts, embeddingAvailable } from "./embeddings";
 import type { EmbeddingPurpose } from "./embeddings";
-import { apiBase, bearer, isLoopback, parseBase, postJson } from "./transport";
+import { apiBase, bearer, isLoopback, parseBase, postJson, requestApi } from "./transport";
 
 export { sameApiOrigin } from "./transport";
 export { embeddingServiceIdentity } from "./embeddings";
@@ -39,7 +40,7 @@ function visibleText(value: string): string {
   // Some compatible endpoints still mix <think> blocks into the visible content field.
   let position = 0, depth = 0, result = "";
   for (const match of value.matchAll(privateTag)) {
-    const start = match.index!;
+    const start = match.index;
     if (match[1] && !depth) result = ""; // A provider can omit its initial opening tag.
     else if (!depth) result += value.slice(position, start);
     depth = match[1] ? Math.max(0, depth - 1) : depth + 1;
@@ -58,6 +59,19 @@ function completedText(value: unknown, reason: unknown): string {
   const text = typeof value === "string" ? visibleText(value) : "";
   if (!text.trim()) throw new Error("模型未返回可见正文，请检查模型和输出限额。");
   return text;
+}
+
+function firstEntry(value: unknown): Record<string, unknown> {
+  return Array.isArray(value) ? asRecord(value[0]) : {};
+}
+
+function textParts(parts: unknown, gemini = false): string {
+  if (!Array.isArray(parts)) return "";
+  return parts.map((item: unknown) => {
+    const part = asRecord(item);
+    const visible = gemini ? !part.thought : part.type === "text";
+    return visible && typeof part.text === "string" ? part.text : "";
+  }).join("");
 }
 
 type WireCall = { url: string; headers: Record<string, string>; body: Record<string, unknown> };
@@ -120,18 +134,19 @@ class Provider implements LLMProvider {
     this.checkActive?.();
     let raw: unknown, reason: unknown, reasoning: unknown;
     if (provider === "claude") {
-      raw = result.content?.filter((p: any) => p.type === "text").map((p: any) => p.text).join("");
+      raw = textParts(result.content);
       reason = result.stop_reason;
     } else if (provider === "gemini") {
-      const candidate = result.candidates?.[0];
-      raw = candidate?.content?.parts?.filter((p: any) => !p.thought && typeof p.text === "string").map((p: any) => p.text).join("");
+      const candidate = firstEntry(result.candidates);
+      raw = textParts(asRecord(candidate.content).parts, true);
       reason = candidate?.finishReason;
     } else {
-      const choice = result.choices?.[0];
-      const content = choice?.message?.content;
-      raw = Array.isArray(content) ? content.filter((p: any) => p?.type === "text").map((p: any) => p.text).join("") : content;
+      const choice = firstEntry(result.choices);
+      const message = asRecord(choice.message);
+      const content = message.content;
+      raw = Array.isArray(content) ? textParts(content) : content;
       reason = choice?.finish_reason;
-      if (/^(?:.*\/)?kimi-k3/i.test(model)) reasoning = choice?.message?.reasoning_content;
+      if (/^(?:.*\/)?kimi-k3/i.test(model)) reasoning = message.reasoning_content;
     }
     const turn: LLMMessage = { role: "assistant", content: completedText(raw, reason) };
     if (typeof reasoning === "string") {
@@ -143,28 +158,28 @@ class Provider implements LLMProvider {
   async *stream(messages: LLMMessage[], systemPrompt = ""): AsyncGenerator<string, void, unknown> {
     const call = this.request(messages, systemPrompt, this.config.maxTokens ?? 4096, true);
     this.checkActive?.();
-    const resp = await fetch(call.url, { method: "POST", headers: { "Content-Type": "application/json", ...call.headers },
-      body: JSON.stringify(call.body) });
-    if (!resp.ok || !resp.body) throw new Error("流式 Chat 请求失败（HTTP " + resp.status + "）。");
+    const response = await requestApi(call.url, call.headers, call.body, "流式 Chat");
     let raw = "";
     let finished = false;
-    for await (const event of sseEvents(resp.body)) {
+    for (const event of sseEvents(response.text)) {
       this.checkActive?.();
       if (event === "[DONE]") { finished = true; break; }
-      const data = JSON.parse(event);
+      const data = asRecord(JSON.parse(event));
       if (data.error || data.type === "error") throw new Error("模型服务返回了流式错误。");
       let chunk: unknown, reason: unknown;
       if (this.config.provider === "claude") {
-        if (data.type === "content_block_delta" && data.delta?.type === "text_delta") chunk = data.delta.text;
-        if (data.type === "message_delta") reason = data.delta?.stop_reason;
+        const delta = asRecord(data.delta);
+        if (data.type === "content_block_delta" && delta.type === "text_delta") chunk = delta.text;
+        if (data.type === "message_delta") reason = delta.stop_reason;
         if (data.type === "message_stop") finished = true;
       } else if (this.config.provider === "gemini") {
-        const c = data.candidates?.[0];
-        chunk = c?.content?.parts?.filter((p: any) => !p.thought && typeof p.text === "string").map((p: any) => p.text).join("");
-        reason = c?.finishReason;
+        const candidate = firstEntry(data.candidates);
+        chunk = textParts(asRecord(candidate.content).parts, true);
+        reason = candidate.finishReason;
       } else {
-        chunk = data.choices?.[0]?.delta?.content;
-        reason = data.choices?.[0]?.finish_reason;
+        const choice = firstEntry(data.choices);
+        chunk = asRecord(choice.delta).content;
+        reason = choice.finish_reason;
       }
       if (typeof chunk === "string") raw += chunk;
       if (reason) { completedText(raw, reason); finished = true; }
@@ -180,23 +195,16 @@ class Provider implements LLMProvider {
   }
 }
 
-async function* sseEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
-  const reader = body.getReader(), decoder = new TextDecoder();
-  let buffer = "", lines: string[] = [];
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      buffer += done ? decoder.decode() + "\n\n" : decoder.decode(value, { stream: true });
-      let next: number;
-      while ((next = buffer.indexOf("\n")) >= 0) {
-        const line = buffer.slice(0, next).replace(/\r$/, "");
-        buffer = buffer.slice(next + 1);
-        if (!line && lines.length) { yield lines.join("\n"); lines = []; }
-        else if (line.startsWith("data:")) lines.push(line.slice(5).replace(/^ /, ""));
-      }
-      if (done) break;
+// requestUrl decodes UTF-8 after the entire reply arrives. Preserve SSE event and data-line boundaries.
+function* sseEvents(body: string): Generator<string> {
+  let data: string[] = [];
+  for (const line of body.replace(/^\uFEFF/, "").split(/\r\n|\n|\r/)) {
+    if (!line && data.length) {
+      yield data.join("\n");
+      data = [];
+    } else if (line.startsWith("data:")) {
+      data.push(line.slice(5).replace(/^ /, ""));
     }
-  } finally {
-    try { await reader.cancel(); } finally { reader.releaseLock(); }
   }
+  if (data.length) yield data.join("\n");
 }

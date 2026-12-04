@@ -39,7 +39,7 @@ async function replaceSection(source: string, name: Section, body: string, newli
     // Move ownership to a fresh block while retaining every byte inside the manually edited block.
     replacement += newline + newline + "## 已保存的旧检查与批注" + newline + newline + match[2];
   }
-  return source.slice(0, match.index) + replacement + source.slice(match.index! + match[0].length);
+  return source.slice(0, match.index) + replacement + source.slice(match.index + match[0].length);
 }
 
 const frontmatter = /^(\uFEFF?---[ \t]*\r?\n)([\s\S]*?)(^(?:---|\.\.\.)[ \t]*\r?$)/m;
@@ -57,7 +57,7 @@ function withCount(source: string, count: number, newline: string): string {
   if (matches.length > 1 || (matches.length && !numeric.test(region))) {
     throw new Error("体检报告的问题数属性存在冲突，请核对 issues_count 后重试。");
   }
-  const updated = matches.length ? region.replace(numeric, (_matched, key, rest) => key + count + rest) : region + "issues_count: " + count + newline;
+  const updated = matches.length ? region.replace(numeric, (_matched: string, key: string, rest: string) => key + count + rest) : region + "issues_count: " + count + newline;
   return header[1] + updated + header[3] + source.slice(header[0].length);
 }
 

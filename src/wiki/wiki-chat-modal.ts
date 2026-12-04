@@ -1,3 +1,4 @@
+import { uiAction } from "../utils/ui-action";
 import { App, Modal, Notice } from "obsidian";
 import type { PenseaPlugin } from "../types";
 import type { LLMProvider } from "../llm/provider";
@@ -21,7 +22,6 @@ export class WikiChatModal extends Modal {
     messages.createDiv({ cls: "message assistant", text: "我是 Pensea 知识库助手。想从 Wiki 查什么？" });
     const row = this.contentEl.createDiv({ cls: "input-row" });
     const input = row.createEl("input", { type: "text", placeholder: "向 Wiki 提问…", attr: { "aria-label": "向 Wiki 提问" } });
-    input.style.flex = "1";
     const send = row.createEl("button", { text: "发送", cls: "mod-cta" });
 
     const submit = async () => {
@@ -48,9 +48,9 @@ export class WikiChatModal extends Modal {
         }
       }
     };
-    send.addEventListener("click", submit);
+    send.addEventListener("click", uiAction(submit));
     input.addEventListener("keydown", event => {
-      if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); void submit(); }
+      if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); void submit(); }
     });
     input.focus();
     if (this.initialQuestion) {
@@ -66,7 +66,7 @@ export class WikiChatModal extends Modal {
       if (source) {
         const link = p.createEl("a", { cls: "internal-link", text: source.page.title,
           href: "#", attr: { "aria-label": "打开来源：" + source.page.path, title: source.page.path } });
-        link.addEventListener("click", async event => {
+        link.addEventListener("click", uiAction(async event => {
           event.preventDefault();
           if (!pageCurrent(this.app, this.plugin.settings, source.page)) {
             new Notice("来源已变化，请重新提问。");
@@ -78,7 +78,7 @@ export class WikiChatModal extends Modal {
             this.close();
             this.app.workspace.setActiveLeaf(leaf, { focus: true });
           } catch { new Notice("打开来源失败，请重试。"); }
-        });
+        }));
       } else {
         const lines = text.split("\n");
         lines.forEach((line, index) => {
@@ -89,7 +89,7 @@ export class WikiChatModal extends Modal {
     }
     container.createEl("small", { cls: "setting-item-description", text: turn.method });
     const copy = container.createEl("button", { cls: "mod-muted", text: "复制回答" });
-    copy.addEventListener("click", async () => {
+    copy.addEventListener("click", uiAction(async () => {
       if (copy.disabled) return;
       let text: string;
       try { text = wikiAnswerText(this.app, this.plugin.settings, turn); }
@@ -105,7 +105,7 @@ export class WikiChatModal extends Modal {
       } finally {
         copy.disabled = false;
       }
-    });
+    }));
   }
 
   onClose() {

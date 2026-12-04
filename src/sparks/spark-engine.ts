@@ -1,3 +1,4 @@
+import { asRecord } from "../utils/records";
 import { App, TFile, TFolder, normalizePath, parseYaml } from "obsidian";
 import { addNoteLinks, hasNoteLink, noteProperties, resolveNoteLink } from "../init/note-properties";
 import { ensureFolder, hasEditorConflict } from "../init/templates";
@@ -36,7 +37,7 @@ export async function scanSparks(app: App, settings: PenseaSettings): Promise<Sp
   let findProject: ReturnType<typeof projectLookup> | undefined;
   for (const file of files) {
     if (file.path.startsWith(templates)) continue;
-    let fm: Record<string, any> | null = null;
+    let fm: Record<string, unknown> | null = null;
     const cache = app.metadataCache.getFileCache(file);
     if (cache?.frontmatter?.spark_status) {
       fm = cache.frontmatter;
@@ -99,7 +100,7 @@ function projectLookup(app: App, settings: PenseaSettings) {
   for (const candidate of files) {
     if (candidate.path.startsWith(templates)) continue;
     const fm = app.metadataCache.getFileCache(candidate)?.frontmatter;
-    const type = fm?.type;
+    const type: unknown = fm?.type;
     const isProject = type === "项目计划" || type === "项目" || type === "project" || (!type && candidate.path.startsWith(projects));
     if (!isProject) continue;
     projectFiles.add(candidate);
@@ -159,7 +160,7 @@ export async function updateSparkStatus(
   const file = app.vault.getAbstractFileByPath(normalizePath(filePath));
   if (!file || !(file instanceof TFile)) return;
 
-  await app.fileManager.processFrontMatter(file, (fm) => {
+  await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
     if (sparkStatus(fm) === newStatus) return;
     fm.spark_status = newStatus;
     fm.updated = localDate(new Date());
@@ -196,7 +197,7 @@ export async function promoteSpark(app: App, settings: PenseaSettings, spark: Sp
   if (app.vault.getAbstractFileByPath(source.path) !== source || hasEditorConflict(app, source, await app.vault.read(source))) {
     throw new Error("灵感已移动、删除或有未保存的编辑，请保存后重试");
   }
-  await app.fileManager.processFrontMatter(source, fm => {
+  await app.fileManager.processFrontMatter(source, (fm: Record<string, unknown>) => {
     if (app.vault.getAbstractFileByPath(project.path) !== project) throw new Error("项目位置已变更，请重试");
     const status = sparkStatus(fm);
     if (status === "📋已立项" && hasNoteLink(app, fm.project, source.path, project)) return;
@@ -233,18 +234,18 @@ function activityDate(value: unknown): string | undefined {
   return localDate(parsed);
 }
 
-async function readFrontMatter(app: App, file: TFile, allowLegacyTitle = false): Promise<Record<string, any>> {
+async function readFrontMatter(app: App, file: TFile, allowLegacyTitle = false): Promise<Record<string, unknown>> {
   const content = await app.vault.read(file);
   const match = content.match(/^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/);
   if (!match) return {};
   const yaml = match[1];
   try {
-    return parseYaml(yaml) ?? {};
+    return asRecord(parseYaml(yaml));
   } catch (error) {
     // 0.1.4 inserted the input directly between double quotes. Repair it only for display.
     if (!allowLegacyTitle) throw error;
     const readable = yaml.replace(/^title: "(.*)"[ \t]*\r?$/m, (_, title: string) => "title: " + JSON.stringify(title));
     if (readable === yaml) throw error;
-    return parseYaml(readable) ?? {};
+    return asRecord(parseYaml(readable));
   }
 }

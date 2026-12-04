@@ -55,25 +55,6 @@ SQ3R（初学）→ 卡片盒（积累）→ 费曼（理解）→ 刻意练习�
 - [ ] 复习到期卡片
 `;
 
-// ─── Area MOC 模板（动态生成，由 ingest 按需创建）───
-
-function areaMocContent(name: string): string {
-  return `---
-type: MOC
-area: ${name}
-created: ${new Date().toISOString().slice(0, 10)}
----
-
-# ${name}
-
-## 活跃项目
-
-## 关键页面
-
-## SOP & 检查清单
-`;
-}
-
 // ─── Sparks MOC ───
 
 const SPARKS_MOC = `---

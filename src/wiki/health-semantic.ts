@@ -1,3 +1,4 @@
+import { asRecord } from "../utils/records";
 import { App, TFile } from "obsidian";
 import type { LintIssue, PenseaSettings } from "../types";
 import type { LLMProvider } from "../llm/provider";
@@ -52,9 +53,10 @@ function choosePairs(app: App, graph: HealthGraph): Candidate[] {
       if (file.path < neighbor) add(file, byPath.get(neighbor)!, 10);
     }
     const cache = app.metadataCache.getFileCache(file);
-    const fm = cache?.frontmatter;
-    const tags = Array.isArray(fm?.tags) ? fm.tags : [fm?.tags];
-    const labels = terms([file.basename, fm?.title, ...(Array.isArray(fm?.aliases) ? fm.aliases : [fm?.aliases])].filter(Boolean).join(" "));
+    const fm = asRecord(cache?.frontmatter);
+    const aliases: unknown[] = Array.isArray(fm.aliases) ? fm.aliases : [fm.aliases];
+    const tags: unknown[] = Array.isArray(fm.tags) ? fm.tags : [fm.tags];
+    const labels = terms([file.basename, fm.title, ...aliases].filter(s => typeof s === "string").join(" "));
     for (const tag of [...tags, ...(cache?.tags ?? []).map(entry => entry.tag)]) {
       if (typeof tag === "string" && tag.trim()) labels.add("#" + tag.trim().replace(/^#/, ""));
     }
@@ -89,10 +91,12 @@ function selectEvidence(body: string, otherTitle: string, other: string): string
 function parseFindings(answer: string, pair: Candidate, a: string, b: string): LintIssue[] {
   const payload: unknown = JSON.parse(answer.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""));
   if (!Array.isArray(payload) || payload.length > 20) throw new Error("模型结果格式异常");
-  return payload.map(item => {
-    if (!item || !["contradiction", "stale"].includes(item.type) || typeof item.description !== "string" ||
+  const validQuote = (s: unknown): s is string => typeof s === "string" && s.trim().length >= 2 && s.length <= 640;
+  return payload.map((value: unknown) => {
+    const item = asRecord(value);
+    if ((item.type !== "contradiction" && item.type !== "stale") || typeof item.description !== "string" ||
       !item.description.trim() || item.description.length > 500 ||
-      ![item.a, item.b].every(s => typeof s === "string" && s.trim().length >= 2 && s.length <= 640) ||
+      !validQuote(item.a) || !validQuote(item.b) ||
       !a.includes(item.a) || !b.includes(item.b) ||
       (item.type === "stale" && !dateOrVersion.test(item.a + "\n" + item.b))) {
       throw new Error("模型结果缺少可核对的两页引文");

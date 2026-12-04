@@ -9,7 +9,7 @@ export function vaultPath(dir: string, name: string): string {
   return normalizePath([dir, name].filter(Boolean).join("/"));
 }
 
-function* openEditors(app: App, file: TFile): Generator<Editor> {
+function* openEditors(app: App, file: TFile): Generator<Editor, void> {
   const workspace = app.workspace;
   const active = workspace?.activeEditor;
   if (active?.file === file && active.editor) yield active.editor;
@@ -21,7 +21,8 @@ function* openEditors(app: App, file: TFile): Generator<Editor> {
 }
 
 export function openSource(app: App, file: TFile): string | undefined {
-  return openEditors(app, file).next().value?.getValue();
+  const first = openEditors(app, file).next();
+  return first.done ? undefined : first.value.getValue();
 }
 
 type EditorRefresh = { before: string; after: string; editors: WeakSet<Editor> };
@@ -166,7 +167,8 @@ function templateDraft(app: App, entry: TFile, disk: string): string | undefined
     drafts.set(text.replace(/\r\n/g, "\n"), text);
   }
   if (drafts.size > 1) throw new Error("多个分栏中的模板草稿不同，请先保存：" + entry.path);
-  return drafts.values().next().value;
+  const first = drafts.values().next();
+  return first.done ? undefined : first.value;
 }
 
 export async function readVaultTemplate(app: App, settings: PenseaSettings, name: TemplateName): Promise<string> {

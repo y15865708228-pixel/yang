@@ -13,7 +13,7 @@ function frequencies(text: string): Frequencies {
   const counts = new Map<string, number>();
   function add(term: string) { counts.set(term, (counts.get(term) ?? 0) + 1); }
   const normalized = text.normalize("NFKC").toLowerCase();
-  const parts = normalized.match(/[a-z0-9]+(?:[-_.][a-z0-9]+)*|[\u3400-\u9fff\uf900-\ufaff]+|[^\x00-\x7f\u3400-\u9fff\uf900-\ufaff\s]+/g) ?? [];
+  const parts = normalized.match(/[a-z0-9]+(?:[-_.][a-z0-9]+)*|[\u3400-\u9fff\uf900-\ufaff]+/g) ?? [];
   for (const part of parts) {
     if (/^[a-z0-9]/.test(part)) {
       add(part);

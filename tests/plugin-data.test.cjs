@@ -1,3 +1,4 @@
+globalThis.window = globalThis;
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const test = require("node:test");
@@ -22,6 +23,7 @@ const { outputFiles } = buildSync({
   write: false,
 });
 const obsidian = {
+  getIcon: () => null,
   normalizePath: (value) => path.posix.normalize(value.replace(/\\/g, "/")),
   Plugin: class {}, PluginSettingTab: class {}, ItemView: class {},
   Modal: class {}, FuzzySuggestModal: class {},
@@ -50,10 +52,12 @@ test("the welcome card requires an initialized vault and a spark, with or withou
     const buttons = [];
     const container = {
       createDiv() { return this; },
+      createSpan() { return this; },
       createEl(tag, options) {
         if (tag === "button") buttons.push(options.cls);
         return this;
       },
+      appendText() {},
       addClass() {},
       addEventListener() {},
     };

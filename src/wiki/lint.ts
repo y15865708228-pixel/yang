@@ -10,7 +10,7 @@ const pending = new WeakMap<App, Map<string, Promise<LintIssue[]>>>();
 /** No provider means a fully local check. AI is used only for an explicit semantic check. */
 export function lintWiki(app: App, settings: PenseaSettings, provider?: LLMProvider | null): Promise<LintIssue[]> {
   let jobs = pending.get(app);
-  if (!jobs) pending.set(app, jobs = new Map());
+  if (!jobs) pending.set(app, jobs = new Map<string, Promise<LintIssue[]>>());
   const key = JSON.stringify([settings.wikiPath, Boolean(provider)]);
   const active = jobs.get(key);
   if (active) return active;
@@ -30,7 +30,7 @@ export function lintWiki(app: App, settings: PenseaSettings, provider?: LLMProvi
     new Notice("Wiki 体检报告已更新，本次记录 " + issues.length + " 项问题。" +
       (semantic?.failed ? "其中 " + semantic.failed + " 对语义检查未完成。" : ""));
     return issues;
-  }).finally(() => jobs!.delete(key));
+  }).finally(() => jobs.delete(key));
   jobs.set(key, job);
   return job;
 }

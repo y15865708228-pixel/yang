@@ -18,7 +18,7 @@ export function wikiSourceLink(app: App, file: TFile): string {
 export async function openWikiSource(app: App, settings: PenseaSettings, params: ObsidianProtocolData): Promise<void> {
   const path = params.file;
   if (params.vault !== app.vault.getName()) { new Notice("请在原笔记库中打开这条引用。"); return; }
-  if (typeof path !== "string" || /[\\\x00-\x1f]/.test(path) ||
+  if (typeof path !== "string" || path.includes("\\") || Array.from(path).some(char => char.charCodeAt(0) < 32) ||
       path.split("/").some(part => !part || part === "." || part === "..") ||
       !isWikiContentPage(path, settings.wikiPath, settings.templatesPath)) {
     new Notice("这条引用不在当前 Wiki 内容目录内。");

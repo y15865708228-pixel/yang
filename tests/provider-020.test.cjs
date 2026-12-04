@@ -174,6 +174,7 @@ test("settings default to a folded vector section; shortcuts focus it, and both 
   class Setting {
     constructor(parent) { this.parent = parent; rows.push(this); }
     setName(name) { this.name = name; return this; }
+    setHeading() { return this; }
     setDesc() { return this; }
     addDropdown(fn) { return this.addText(fn); } addButton(fn) { return this.addText(fn); } addSlider(fn) { return this.addText(fn); }
     addText(fn) { this.control = new Control(); fn(this.control); return this; }
@@ -225,27 +226,71 @@ test("settings default to a folded vector section; shortcuts focus it, and both 
   assert.equal(config.embeddingApiKey, "shared-old");
 });
 
-test("SSE filters typed reasoning and in-band think blocks split across UTF-8 packets", async t => {
+test("1.13+ settings index real provider fields and focus optional vector controls on demand", async () => {
+  const f = fixture(() => { throw new Error("unexpected service request"); }, {
+    PluginSettingTab: class {
+      constructor(app) { this.app = app; }
+      update() { this.definitions = this.getSettingDefinitions(); }
+    },
+  });
+  const app = { setting: { open() {}, openTabById() {} } };
+  const plugin = { settings: { llm: { ...deep, embeddingEnabled: false } }, saveSettings: async () => {} };
+  const tab = new f.PenseaSettingTab(app, plugin);
+  tab.update();
+  const vectorPage = tab.definitions.find(item => item.type === "page" && item.name.includes("Embedding"));
+  assert.deepEqual(vectorPage.items.map(item => item.name), ["检索方式"]);
+  const fields = tab.definitions.flatMap(item => item.items ?? []);
+  assert.ok(fields.some(item => item.name === "Chat API Key"));
+  assert.ok(fields.some(item => item.name === "Chat API 地址"));
+  let select;
+  const row = { addDropdown(build) {
+    select = {
+      selectEl: { focus() {}, scrollIntoView() {} },
+      addOption() { return this; }, setValue() { return this; }, onChange(callback) { this.change = callback; return this; },
+    };
+    build(select);
+    return this;
+  } };
+  assert.equal(vectorPage.items[0].render(row), undefined);
+  await select.change("ollama");
+  assert.equal(plugin.settings.llm.embeddingModel, "bge-m3");
+  assert.equal(plugin.settings.llm.embeddingEnabled, true);
+  f.openPenseaSettings(app, "embedding");
+  assert.ok(tab.definitions.some(item => item.name === "Embedding API 地址"));
+  tab.hide();
+  assert.ok(tab.getSettingDefinitions().some(item => item.type === "page" && item.name.includes("Embedding")));
+});
+
+test("native SSE filters typed reasoning and in-band think blocks split across events", async t => {
   const f = fixture(() => { throw Error("unexpected native request"); });
   const frames = [
     { reasoning_content: "wire only" }, { content: "<thi" }, { content: "nk>私密" },
     { content: "</th" }, { content: "ink>可见" },
   ].map(delta => "data: " + JSON.stringify({ choices: [{ delta }] }) + "\r\n\r\n").join("") + "data: [DONE]\r\n\r\n";
-  const bytes = new TextEncoder().encode(frames);
-  t.mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({ start(controller) {
-    for (let i = 0; i < bytes.length; i += 5) controller.enqueue(bytes.slice(i, i + 5));
-    controller.close();
-  } })));
+  t.mock.method(globalThis, "fetch", () => { throw Error("unexpected browser request"); });
+  f.host.requestUrl = async req => {
+    assert.equal(JSON.parse(req.body).stream, true);
+    return { status: 200, text: frames };
+  };
   let answer = "";
   for await (const text of f.createChatProvider(deep).stream(ask)) answer += text;
   assert.equal(answer, "可见");
 });
-test("an SSE server omitting its opening reasoning tag never exposes the preceding fragment", async t => {
+test("an SSE server omitting its opening reasoning tag never exposes the preceding fragment", async () => {
   const f = fixture(() => { throw Error("unexpected native request"); });
   const frames = ["私有推理", "</think>", "结论"].map(content =>
     "data: " + JSON.stringify({ choices: [{ delta: { content } }] }) + "\n\n").join("");
-  t.mock.method(globalThis, "fetch", async () => new Response(frames + "data: [DONE]\n\n"));
+  f.host.requestUrl = async () => ({ status: 200, text: frames + "data: [DONE]\n\n" });
   const received = [];
   for await (const text of f.createChatProvider(deep).stream(ask)) received.push(text);
   assert.equal(received.join(""), "结论");
+});
+
+test("native SSE preserves the first visible frame after a UTF-8 BOM", async () => {
+  const f = fixture(() => { throw Error("expected event stream"); });
+  f.host.requestUrl = async () => ({ status: 200, text:
+    '\uFEFFdata: {"choices":[{"delta":{"content":"第一帧"}}]}\r\n\r\ndata: [DONE]\r\n' });
+  const answer = [];
+  for await (const text of f.createChatProvider(deep).stream(ask)) answer.push(text);
+  assert.deepEqual(answer, ["第一帧"]);
 });

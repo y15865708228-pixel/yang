@@ -1,2 +1,5 @@
 # Keep embedded Markdown identical across Windows, macOS and Linux builds.
 src/init/stock-templates/*.md text eol=lf
+# Match the raw files signed by the release build on every checkout.
+manifest.json text eol=lf
+styles.css text eol=lf

@@ -1,3 +1,4 @@
+import { uiAction } from "../utils/ui-action";
 import { App, Notice, TFile, normalizePath } from "obsidian";
 import type { PenseaPlugin } from "../types";
 import { reportIssueCount } from "../wiki/health-report";
@@ -21,7 +22,7 @@ export class WikiPanel {
     const header = panel.createDiv({ cls: "pw-wiki-header" });
     header.createEl("h3", { cls: "pw-wiki-heading", text: "Wiki 知识库" });
     header.createEl("button", { cls: "pw-wiki-index", text: "索引", attr: { "aria-label": "打开 Wiki 索引" } })
-      .addEventListener("click", () => this.openIndex());
+      .addEventListener("click", uiAction(() => this.openIndex()));
     const row = panel.createDiv({ cls: "pw-wiki-search-row" });
     this.input = row.createEl("input", { cls: "pw-wiki-input", type: "text",
       placeholder: "向 Wiki 提问或搜索…", attr: { "aria-label": "向 Wiki 提问或搜索", enterkeyhint: "search" } });
@@ -39,9 +40,9 @@ export class WikiPanel {
       this.input.focus();
     });
     this.input.addEventListener("keydown", event => {
-      if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 || event.repeat) return;
+      if (event.key !== "Enter" || event.isComposing || event.repeat) return;
       event.preventDefault();
-      return this.submit();
+      void this.submit();
     });
   }
 
@@ -99,7 +100,7 @@ export class WikiPanel {
   private pageLink(parent: HTMLElement, file: TFile, label: string) {
     const path = file.path;
     const link = parent.createEl("a", { cls: "pw-wiki-link", text: label, href: "#", attr: { title: path } });
-    link.addEventListener("click", async event => {
+    link.addEventListener("click", uiAction(async event => {
       event.preventDefault();
       if (!isSearchablePage(path, this.plugin.settings) || file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file) {
         new Notice("这篇笔记已移动或删除，请重新选择。");
@@ -107,7 +108,7 @@ export class WikiPanel {
       }
       try { await this.app.workspace.getLeaf(false).openFile(file); }
       catch { new Notice("无法打开 Wiki 笔记，请重试。"); }
-    });
+    }));
   }
 
   refresh(pages: readonly TFile[]) {
@@ -141,11 +142,11 @@ export class WikiPanel {
         !Number.isSafeInteger(count) || count <= 0) return;
     this.issues.hidden = false;
     const button = this.issues.createEl("button", { cls: "pw-wiki-issues", text: "上次体检有 " + count + " 项问题" });
-    button.addEventListener("click", async () => {
+    button.addEventListener("click", uiAction(async () => {
       if (revision !== this.reportRevision || this.disposed || this.systemFile("lint-report.md") !== report) return;
       try { await this.app.workspace.getLeaf(false).openFile(report); }
       catch { new Notice("无法打开体检报告，请重试。"); }
-    });
+    }));
   }
 
   dispose() {

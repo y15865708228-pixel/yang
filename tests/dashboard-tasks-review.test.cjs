@@ -20,11 +20,12 @@ class Element {
     return child;
   }
   createDiv(opts) { return this.createEl("div", opts); }
+  createSpan(opts) { return this.createEl("span", opts); }
   addClass() {}
   empty() { this.children = []; }
   remove() { this.parent.children = this.parent.children.filter(el => el !== this); }
   addEventListener(name, cb) { this.listeners[name] = cb; }
-  click() { return this.listeners.click(); }
+  async click() { this.listeners.click(); await new Promise(resolve => setImmediate(resolve)); }
   find(match) { return match(this) ? this : this.children.map(el => el.find(match)).find(Boolean); }
   named(text) { return this.find(el => el.textContent === text); }
 }

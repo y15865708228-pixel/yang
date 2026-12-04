@@ -1,6 +1,7 @@
 import { MarkdownView, Notice, Plugin, WorkspaceLeaf, TFile, addIcon } from "obsidian";
 import { DEFAULT_SETTINGS } from "./types";
 import type { PenseaSettings } from "./types";
+import { asRecord, isRecord } from "./utils/records";
 import { PenseaSettingTab, promptForAISettings } from "./settings";
 import { moveScaffoldRecords, scaffoldVault } from "./init/scaffolder";
 import { fillNewDailyNote, generateDailyTemplate, localDateStr, openDailyNote } from "./daily/daily-note";
@@ -19,7 +20,7 @@ import { collectWeeklyStats, generateWeeklyReport } from "./weekly/weekly-report
 import { buildEmbeddingIndex, updateEmbeddingIndex, invalidateEmbeddingWork } from "./wiki/embedding-index";
 import { invalidateWikiSearchFile } from "./wiki/local-search";
 import { isWikiContentPage, isWikiFile } from "./wiki/wiki-path";
-import { formatNote, continueWriting, polishText, expandText, condenseText, rewriteStyle, AVAILABLE_STYLES } from "./editor/writing-assist";
+import { formatNote, continueWriting, polishText, expandText, condenseText } from "./editor/writing-assist";
 import { StylePickerModal } from "./editor/style-picker-modal";
 import { archiveMonthlyDaily } from "./daily/monthly-archiver";
 import { registerPWIcons } from "./utils/icons";
@@ -33,7 +34,7 @@ export default class PenseaMainPlugin extends Plugin {
   private vectorConfig = "";
   private boardPaths = "";
   private indexReady = false;
-  private indexTimer?: ReturnType<typeof setTimeout>;
+  private indexTimer?: number;
   private dirtyWikiPages = new Set<string>();
   private reconcileAll = false;
   private dataWrite: Promise<void> = Promise.resolve();
@@ -92,14 +93,7 @@ export default class PenseaMainPlugin extends Plugin {
     this.addCommand({
       id: "open-sparks",
       name: "打开 Sparks 看板",
-      callback: async () => {
-        const workspace = this.app.workspace;
-        const [existing] = workspace.getLeavesOfType(SPARKS_VIEW_TYPE);
-        const leaf = existing ?? workspace.getRightLeaf(false);
-        if (!leaf) return;
-        if (!existing) await leaf.setViewState({ type: SPARKS_VIEW_TYPE, active: true });
-        await workspace.revealLeaf(leaf);
-      },
+      callback: () => this.openSparks(),
     });
 
     // Phase 4: 间隔重复复习
@@ -170,8 +164,8 @@ export default class PenseaMainPlugin extends Plugin {
         const stats = await collectWeeklyStats(this.app, this.settings, this);
         const path = await generateWeeklyReport(this.app, this.settings, stats);
         const file = this.app.vault.getAbstractFileByPath(path);
-        if (file) {
-          await this.app.workspace.getLeaf(false).openFile(file as any);
+        if (file instanceof TFile) {
+          await this.app.workspace.getLeaf(false).openFile(file);
         }
       },
     });
@@ -318,7 +312,7 @@ export default class PenseaMainPlugin extends Plugin {
               });
             });
             menu.addItem((item) => {
-              item.setTitle("🎨 改写风格").onClick(async () => {
+              item.setTitle("🎨 改写风格").onClick(() => {
                 new StylePickerModal(this.app, this.llmProvider!, editor, view).open();
               });
             });
@@ -345,9 +339,7 @@ export default class PenseaMainPlugin extends Plugin {
 
     // Ribbon 图标
     addIcon("pensea", PENSEA_ICON_SMALL);
-    this.addRibbonIcon("pensea", "Pensea", () => {
-      (this.app as any).commands.executeCommandById("pensea:open-sparks");
-    });
+    this.addRibbonIcon("pensea", "Pensea", () => this.openSparks());
 
     const changedWikiFile = (file: import("obsidian").TAbstractFile, oldPath?: string) => {
       const root = this.settings.wikiPath.replace(/\/+$/, "");
@@ -393,9 +385,22 @@ export default class PenseaMainPlugin extends Plugin {
 
     // 自动智能命名：文件修改时，如果是默认名且有足够内容，自动生成标题
     const autoTitledFiles = new WeakSet<TFile>();
-    const pendingTitles = new Map<TFile, ReturnType<typeof setTimeout>>();
+    const pendingTitles = new Map<TFile, number>();
+    const runAutoTitle = async (file: TFile, provider: LLMProvider, eligible: () => boolean) => {
+      pendingTitles.delete(file);
+      if (!eligible() || autoTitledFiles.has(file)) return;
+      try {
+        const title = await autoTitleFile(this.app, file, provider, eligible);
+        if (title) {
+          autoTitledFiles.add(file);
+          new Notice("已自动命名为：" + title);
+        }
+      } catch (error) {
+        new Notice("自动命名未完成：" + (error instanceof Error ? error.message : String(error)));
+      }
+    };
     this.register(() => {
-      for (const timer of pendingTitles.values()) clearTimeout(timer);
+      for (const timer of pendingTitles.values()) window.clearTimeout(timer);
       pendingTitles.clear();
     });
     this.registerEvent(this.app.vault.on("modify", file => {
@@ -406,20 +411,8 @@ export default class PenseaMainPlugin extends Plugin {
       const eligible = () => this.llmProvider === provider && file.path === path &&
         !isWikiFile(path, this.settings.templatesPath) && this.app.vault.getAbstractFileByPath(path) === file;
       if (!eligible()) return;
-      clearTimeout(pendingTitles.get(file));
-      pendingTitles.set(file, setTimeout(async () => {
-        pendingTitles.delete(file);
-        if (!eligible() || autoTitledFiles.has(file)) return;
-        try {
-          const title = await autoTitleFile(this.app, file, provider, eligible);
-          if (title) {
-            autoTitledFiles.add(file);
-            new Notice("已自动命名为：" + title);
-          }
-        } catch (error) {
-          new Notice("自动命名未完成：" + (error instanceof Error ? error.message : String(error)));
-        }
-      }, 10_000));
+      window.clearTimeout(pendingTitles.get(file));
+      pendingTitles.set(file, window.setTimeout(() => { void runAutoTitle(file, provider, eligible); }, 10_000));
     }));
   }
 
@@ -427,10 +420,17 @@ export default class PenseaMainPlugin extends Plugin {
     this.indexReady = false;
     this.llmProvider = null;
     this.embeddingProvider = null;
-    clearTimeout(this.indexTimer);
+    window.clearTimeout(this.indexTimer);
     invalidateEmbeddingWork(this);
-    // 清理视图
-    this.app.workspace.detachLeavesOfType(SPARKS_VIEW_TYPE);
+  }
+
+  private async openSparks(): Promise<void> {
+    const workspace = this.app.workspace;
+    const [existing] = workspace.getLeavesOfType(SPARKS_VIEW_TYPE);
+    const leaf = existing ?? workspace.getRightLeaf(false);
+    if (!leaf) return;
+    if (!existing) await leaf.setViewState({ type: SPARKS_VIEW_TYPE, active: true });
+    await workspace.revealLeaf(leaf);
   }
 
   private async captureSelection(kind: "灵感卡片" | "概念卡片", text: string, source: TFile) {
@@ -442,14 +442,21 @@ export default class PenseaMainPlugin extends Plugin {
     }
   }
 
+  private async storedData(): Promise<Record<string, unknown> | null> {
+    const data: unknown = await this.loadData();
+    if (data == null) return null;
+    if (!isRecord(data)) throw new Error("插件数据格式有误，请检查 Pensea 的 data.json。");
+    return data;
+  }
+
   async loadSettings() {
-    const data = (await this.loadData()) ?? {};
+    const data = (await this.storedData()) ?? {};
     const savedSettings = Object.fromEntries(
       Object.keys(DEFAULT_SETTINGS).filter(key => key in data).map(key => [key, data[key]])
     );
-    this.settings = { ...DEFAULT_SETTINGS, ...savedSettings, llm: { ...DEFAULT_SETTINGS.llm, ...data.llm } };
+    this.settings = { ...DEFAULT_SETTINGS, ...savedSettings, llm: { ...DEFAULT_SETTINGS.llm, ...asRecord(data.llm) } };
     const legacy = data.llm;
-    if (!legacy || typeof legacy !== "object") return;
+    if (!isRecord(legacy)) return;
     const llm = this.settings.llm;
     // Keep credentials associated with the previous default endpoint in partial old settings.
     if (legacy.apiKey && legacy.baseURL == null) {
@@ -461,9 +468,9 @@ export default class PenseaMainPlugin extends Plugin {
     if (llm.provider === "gemini" && llm.embeddingBaseURL &&
         llm.embeddingBaseURL.replace(/\/+$/, "") !== llm.baseURL.replace(/\/+$/, "")) return;
     let host = "";
-    try { host = new URL(llm.embeddingBaseURL || llm.baseURL).hostname.toLowerCase(); } catch { /* Preserve the editable address. */ }
+    try { host = new URL(llm.embeddingBaseURL || llm.baseURL).hostname.toLowerCase(); } catch { host = ""; }
     if (host === "api.deepseek.com" || host === "api.moonshot.cn" || host === "api.moonshot.ai") return;
-    const usedIndex = !!data.embeddingIndex && Object.keys(data.embeddingIndex).length > 0;
+    const usedIndex = isRecord(data.embeddingIndex) && Object.keys(data.embeddingIndex).length > 0;
     if (legacy.embeddingModel == null && (legacy.embeddingBaseURL ||
         (usedIndex && ["api.openai.com", "generativelanguage.googleapis.com"].includes(host)))) {
       llm.embeddingModel = host === "generativelanguage.googleapis.com" ? "text-embedding-004" : "text-embedding-3-small";
@@ -477,14 +484,14 @@ export default class PenseaMainPlugin extends Plugin {
     do {
       pending = this.dataWrite;
       await pending;
-      data = await this.loadData();
+      data = await this.storedData();
     } while (pending !== this.dataWrite);
     return data;
   }
 
   updatePluginData(update: (data: Record<string, unknown>) => void | false | Promise<void | false>): Promise<void> {
     const write = this.dataWrite.then(async () => {
-      const data = (await this.loadData()) ?? {};
+      const data = (await this.storedData()) ?? {};
       if (await update(data) !== false) await this.saveData(data);
     });
     // 调用方收到本次错误，后续写入仍可继续。
@@ -528,7 +535,7 @@ export default class PenseaMainPlugin extends Plugin {
     if (this.vectorConfig !== vectorConfig) {
       this.vectorConfig = vectorConfig;
       invalidateEmbeddingWork(this);
-      clearTimeout(this.indexTimer);
+      window.clearTimeout(this.indexTimer);
       this.indexTimer = undefined;
       this.dirtyWikiPages.clear();
       this.reconcileAll = false;
@@ -545,7 +552,7 @@ export default class PenseaMainPlugin extends Plugin {
     if (path) this.dirtyWikiPages.add(path);
     else this.reconcileAll = true;
     if (this.indexTimer !== undefined) return;
-    this.indexTimer = setTimeout(() => {
+    this.indexTimer = window.setTimeout(() => {
       this.indexTimer = undefined;
       const provider = this.embeddingProvider;
       const paths = this.reconcileAll ? undefined : new Set(this.dirtyWikiPages);

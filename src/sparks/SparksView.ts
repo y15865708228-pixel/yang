@@ -1,4 +1,6 @@
+import { uiAction } from "../utils/ui-action";
 import { promptForAISettings } from "../settings";
+import { scaffoldVault } from "../init/scaffolder";
 import { openDailyNote } from "../daily/daily-note";
 import { completeDashboardTask } from "../daily/dashboard-tasks";
 import { WikiPanel } from "./wiki-panel";
@@ -17,7 +19,7 @@ import type { LLMProvider } from "../llm/provider";
 import { formatNote, continueWriting } from "../editor/writing-assist";
 import { solarToLunar } from "../utils/lunar";
 import { getDailyMotivation } from "../utils/iching";
-import { iconHTML } from "../utils/icons";
+import { appendIcon } from "../utils/icons";
 
 export const SPARKS_VIEW_TYPE = "pensea-sparks";
 
@@ -69,17 +71,17 @@ export class SparksView extends ItemView {
 
   async onClose() {
     this.refreshId++;
-    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    if (this.refreshTimer) window.clearTimeout(this.refreshTimer);
     this.wikiPanel?.dispose();
     this.wikiPanel = undefined;
     this.boardLayout = undefined;
     this.contentEl.empty();
   }
 
-  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private refreshTimer: number | null = null;
   private debouncedRefresh() {
-    if (this.refreshTimer) clearTimeout(this.refreshTimer);
-    this.refreshTimer = setTimeout(() => this.refresh(), 500);
+    if (this.refreshTimer) window.clearTimeout(this.refreshTimer);
+    this.refreshTimer = window.setTimeout(uiAction(() => this.refresh()), 500);
   }
 
   async refresh() {
@@ -88,12 +90,14 @@ export class SparksView extends ItemView {
     const folder = this.app.vault.getAbstractFileByPath(this.settings.inboxPath);
     const inboxCount = folder instanceof TFolder
       ? folder.children.filter(file => file instanceof TFile && file.extension === "md").length : 0;
-    let dueReviews = 0;
+    let dueReviews: number;
     try {
       const srsData = await getSRSData(this.plugin);
       const queue = await buildReviewQueue(this.app, this.settings, srsData);
       dueReviews = queue.length;
-    } catch { /* The rest of the dashboard remains available. */ }
+    } catch {
+      dueReviews = this.dueReviews; // Keep the last known count when a review source is temporarily unavailable.
+    }
     if (id !== this.refreshId) return;
     this.sparks = sparks;
     this.inboxCount = inboxCount;
@@ -118,17 +122,17 @@ export class SparksView extends ItemView {
 
   private clearStatus() {
     this.statusText = "";
-    if (this.statusEl) this.statusEl.style.display = "none";
+    if (this.statusEl) this.statusEl.hidden = true;
   }
 
   private applyStatus() {
     if (!this.statusEl) return;
-    if (!this.statusText) { this.statusEl.style.display = "none"; return; }
+    if (!this.statusText) { this.statusEl.hidden = true; return; }
     this.statusEl.textContent = this.statusText;
     this.statusEl.className = "pw-status-bar";
     if (this.statusType === "done") this.statusEl.addClass("pw-status-done");
     if (this.statusType === "error") this.statusEl.addClass("pw-status-error");
-    this.statusEl.style.display = "block";
+    this.statusEl.hidden = false;
   }
 
   // ─── 渲染 ───
@@ -188,15 +192,15 @@ export class SparksView extends ItemView {
     if (staleSparks.length > 0) {
       const alertSection = summary.createDiv({ cls: "pw-stale-alert" });
       const alertHeader = alertSection.createDiv({ cls: "pw-stale-alert-header" });
-      alertHeader.innerHTML = `${iconHTML("pw-health", 14)} ${staleSparks.length} 个灵感需要处理`;
+      appendIcon(alertHeader, "pw-health", 14, `${staleSparks.length} 个灵感需要处理`);
       for (const spark of staleSparks) {
         const row = alertSection.createDiv({ cls: "pw-stale-item" });
         const stale = isStale(spark, this.settings);
         row.createSpan({ cls: `pw-stale-dot ${stale === "hatch" ? "pw-stale-red" : "pw-stale-orange"}` });
         row.appendText(` ${spark.title || spark.filePath.split("/").pop()} · ${spark.staleDays}天`);
-        row.addEventListener("click", () =>
+        row.addEventListener("click", uiAction(() =>
           this.app.workspace.openLinkText(spark.filePath, "", false)
-        );
+        ));
       }
     }
 
@@ -217,7 +221,7 @@ export class SparksView extends ItemView {
     const guide = parent.createDiv({ cls: "pw-onboarding" });
 
     const header = guide.createDiv({ cls: "pw-onboarding-header" });
-    header.innerHTML = `${iconHTML("pw-spark", 18)} 欢迎使用 Pensea`;
+    appendIcon(header, "pw-spark", 18, "欢迎使用 Pensea");
 
     const steps = [
       { icon: "pw-format", title: "初始化 Vault", desc: "创建 PARA 目录和模板", done: this.checkVaultInitialized() },
@@ -227,17 +231,15 @@ export class SparksView extends ItemView {
 
     for (const step of steps) {
       const row = guide.createDiv({ cls: `pw-onboarding-step ${step.done ? "pw-step-done" : ""}` });
-      row.innerHTML = `
-        <span class="pw-step-check">${step.done ? "✅" : "⬜"}</span>
-        <span class="pw-step-icon">${iconHTML(step.icon, 16)}</span>
-        <span class="pw-step-text">
-          <span class="pw-step-title">${step.title}</span>
-          <span class="pw-step-desc">${step.desc}</span>
-        </span>`;
+      row.createSpan({ cls: "pw-step-check", text: step.done ? "✅" : "⬜" });
+      appendIcon(row.createSpan({ cls: "pw-step-icon" }), step.icon, 16);
+      const detail = row.createSpan({ cls: "pw-step-text" });
+      detail.createSpan({ cls: "pw-step-title", text: step.title });
+      detail.createSpan({ cls: "pw-step-desc", text: step.desc });
       if (step.title.includes("初始化") && !step.done) {
         row.addEventListener("click", () => {
-          // @ts-ignore
-          this.app.commands.executeCommandById("pensea:init-vault");
+          void scaffoldVault(this.app, this.settings, this.plugin)
+            .catch(error => new Notice("初始化未完成：" + (error instanceof Error ? error.message : String(error))));
         });
         row.addClass("pw-step-clickable");
       }
@@ -245,7 +247,7 @@ export class SparksView extends ItemView {
 
     if (steps.every((step) => step.optional || step.done)) {
       const closeBtn = guide.createEl("button", { cls: "pw-onboarding-close", text: "开始使用 ✓" });
-      closeBtn.addEventListener("click", async () => {
+      closeBtn.addEventListener("click", uiAction(async () => {
         closeBtn.disabled = true;
         try {
           await this.plugin.saveSettings({ onboardingCompleted: true });
@@ -255,7 +257,7 @@ export class SparksView extends ItemView {
           return;
         }
         this.render();
-      });
+      }));
     }
   }
 
@@ -296,9 +298,9 @@ export class SparksView extends ItemView {
 
     const dailyFiles = new Set<string>();
     const folder = this.app.vault.getAbstractFileByPath(normalizePath(this.settings.dailyPath));
-    if (folder && (folder as any).children) {
-      for (const c of (folder as any).children) {
-        if (c.extension === "md" && c.name.startsWith(`${year}-${String(month + 1).padStart(2, "0")}`)) {
+    if (folder instanceof TFolder) {
+      for (const c of folder.children) {
+        if (c instanceof TFile && c.extension === "md" && c.name.startsWith(`${year}-${String(month + 1).padStart(2, "0")}`)) {
           dailyFiles.add(c.name.replace(".md", ""));
         }
       }
@@ -330,7 +332,7 @@ export class SparksView extends ItemView {
       cell.createDiv({ cls: "pw-cal-num", text: String(d) });
       if (hasNote && !isToday) cell.createDiv({ cls: "pw-cal-dot" });
 
-      cell.addEventListener("click", () => this.createDailyNote(ds));
+      cell.addEventListener("click", uiAction(() => this.createDailyNote(ds)));
     }
 
     // ─── 今日任务 ───
@@ -349,7 +351,7 @@ export class SparksView extends ItemView {
         taskHeader.createSpan({ cls: "pw-daily-task-pct", text: `${done}/${tasks.length}` });
 
         const progressBar = section.createDiv({ cls: "pw-daily-progress-bar" });
-        progressBar.createDiv({ cls: "pw-daily-progress-fill" }).style.width = `${pct}%`;
+        progressBar.createDiv({ cls: "pw-daily-progress-fill" }).setCssProps({ "--pw-task-progress": `${pct}%` });
 
         const taskList = section.createDiv({ cls: "pw-daily-tasks" });
         const pending = tasks.filter((t) => !t.done).slice(0, 5);
@@ -358,8 +360,8 @@ export class SparksView extends ItemView {
           const checkbox = row.createEl("input", { cls: "pw-daily-task-check", type: "checkbox",
             attr: { "aria-label": "完成任务：" + task.text } });
           const text = row.createEl("button", { cls: "pw-daily-task-text", text: task.text });
-          text.addEventListener("click", () => this.openExistingFile(dailyFile));
-          checkbox.addEventListener("change", async () => {
+          text.addEventListener("click", uiAction(() => this.openExistingFile(dailyFile)));
+          checkbox.addEventListener("change", uiAction(async () => {
             if (!checkbox.checked || checkbox.disabled) return;
             checkbox.disabled = true;
             try {
@@ -371,7 +373,7 @@ export class SparksView extends ItemView {
               checkbox.disabled = false;
               await this.refresh();
             }
-          });
+          }));
         }
         if (pending.length === 0 && done > 0) {
           taskList.createDiv({ cls: "pw-daily-task pw-daily-task-all-done", text: "今日任务已全部完成" });
@@ -388,7 +390,7 @@ export class SparksView extends ItemView {
       new Notice(`创建日记失败: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       this.busy = false;
-      this.refresh();
+      await this.refresh();
     }
   }
 
@@ -397,7 +399,7 @@ export class SparksView extends ItemView {
   private createSparksBoard(parent: HTMLElement): HTMLElement {
     const section = parent.createDiv({ cls: "pw-section" });
     const header = section.createDiv({ cls: "pw-section-header" });
-    header.innerHTML = `${iconHTML("pw-spark", 14)} Sparks`;
+    appendIcon(header, "pw-spark", 14, "Sparks");
 
     // 快速输入
     const inputRow = section.createDiv({ cls: "pw-sparks-input" });
@@ -409,8 +411,8 @@ export class SparksView extends ItemView {
     let saving = false;
     let editCount = 0;
     input.addEventListener("input", () => { editCount++; });
-    input.addEventListener("keydown", async (e) => {
-      if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
+    input.addEventListener("keydown", uiAction(async (e) => {
+      if (e.key !== "Enter" || e.isComposing) return;
       e.preventDefault();
       const text = input.value;
       if (!text.trim() || saving) return;
@@ -430,7 +432,7 @@ export class SparksView extends ItemView {
       } catch {
         new Notice("灵感已保存，请重新打开看板以刷新。");
       }
-    });
+    }));
 
     const hint = section.createDiv({ cls: "pw-sparks-hint" });
     hint.textContent = "回车创建 · 点击名称打开 · 点 → 流转 · 右键全部选项";
@@ -445,7 +447,7 @@ export class SparksView extends ItemView {
 
       // 分组标签
       const groupLabel = list.createDiv({ cls: `pw-sparks-group pw-group-${col.style}` });
-      groupLabel.innerHTML = `${iconHTML(col.symbol, 12)} ${col.label} ${colSparks.length}`;
+      appendIcon(groupLabel, col.symbol, 12, `${col.label} ${colSparks.length}`);
 
       for (const spark of colSparks) {
         const row = list.createDiv({ cls: `pw-sparks-row pw-row-${col.style}` });
@@ -460,39 +462,41 @@ export class SparksView extends ItemView {
         const metaStr = meta.length > 0 ? ` · ${meta.join(" ")}` : "";
 
         const textEl = row.createSpan({ text: `${name}${metaStr}` });
-        textEl.addEventListener("click", (e) => {
+        textEl.addEventListener("click", uiAction(async e => {
           e.stopPropagation();
-          this.app.workspace.openLinkText(spark.filePath, "", false);
-        });
+          await this.app.workspace.openLinkText(spark.filePath, "", false);
+        }));
 
         // 流转按钮
         if (spark.status === "🫧待孵化") {
           // 🫧 → 🔥
           const btn = row.createSpan({ cls: "pw-sparks-next" });
-          btn.innerHTML = `${iconHTML("pw-fire", 12)} ${iconHTML("pw-arrow-right", 10)}`;
-          btn.addEventListener("click", async (e) => {
+          appendIcon(btn, "pw-fire", 12);
+          appendIcon(btn, "pw-arrow-right", 10);
+          btn.addEventListener("click", uiAction(async (e) => {
             e.stopPropagation();
             await updateSparkStatus(this.app, spark.filePath, "🔥孵化中");
             await this.refresh();
-          });
+          }));
         } else if (spark.status === "🔥孵化中") {
           // 🔥 → ✅
           const btn = row.createSpan({ cls: "pw-sparks-next" });
-          btn.innerHTML = `${iconHTML("pw-check", 12)} ${iconHTML("pw-arrow-right", 10)}`;
-          btn.addEventListener("click", async (e) => {
+          appendIcon(btn, "pw-check", 12);
+          appendIcon(btn, "pw-arrow-right", 10);
+          btn.addEventListener("click", uiAction(async (e) => {
             e.stopPropagation();
             await updateSparkStatus(this.app, spark.filePath, "✅准备好");
             await this.refresh();
-          });
+          }));
         } else if (spark.status === "✅准备好") {
           // ✅ → 创建项目
           const btn = row.createSpan({ cls: "pw-sparks-next" });
-          btn.innerHTML = `${iconHTML("pw-project", 12)} 立项`;
-          btn.addEventListener("click", async (e) => {
+          appendIcon(btn, "pw-project", 12, "立项");
+          btn.addEventListener("click", uiAction(async (e) => {
             e.stopPropagation();
             await this.promoteSparkToProject(spark);
             await this.refresh();
-          });
+          }));
         } else if (spark.status === "📋已立项" && spark.projectPath) {
           const project = this.app.vault.getAbstractFileByPath(spark.projectPath);
           if (project instanceof TFile) {
@@ -534,23 +538,20 @@ export class SparksView extends ItemView {
         });
 
         // 移动端长按支持
-        let longPressTimer: ReturnType<typeof setTimeout> | null = null;
-        let longPressFired = false;
+        let longPressTimer: number | null = null;
 
         row.addEventListener("touchstart", (e) => {
-          longPressFired = false;
-          longPressTimer = setTimeout(() => {
-            longPressFired = true;
-            showStatusMenu(e as unknown as TouchEvent);
+          longPressTimer = window.setTimeout(() => {
+            showStatusMenu(e);
           }, 500);
         }, { passive: true });
 
         row.addEventListener("touchend", () => {
-          if (longPressTimer) clearTimeout(longPressTimer);
+          if (longPressTimer) window.clearTimeout(longPressTimer);
         });
 
         row.addEventListener("touchmove", () => {
-          if (longPressTimer) clearTimeout(longPressTimer);
+          if (longPressTimer) window.clearTimeout(longPressTimer);
         });
       }
     }
@@ -590,7 +591,7 @@ export class SparksView extends ItemView {
       await processInbox(this.app, this.settings, this.provider);
       await this.refresh();
       this.setStatus(`✅ Inbox 处理完成，剩余 ${this.inboxCount} 个文件`, "done");
-      setTimeout(() => this.clearStatus(), 3000);
+      window.setTimeout(() => this.clearStatus(), 3000);
     } catch (e: unknown) {
       this.setStatus(`❌ ${(e instanceof Error ? e.message : String(e)).substring(0, 80)}`, "error");
     } finally {
@@ -607,12 +608,12 @@ export class SparksView extends ItemView {
       const queue = await buildReviewQueue(this.app, this.settings, srsData);
       if (queue.length === 0) {
         this.setStatus("📚 没有需要复习的卡片", "done");
-        setTimeout(() => this.clearStatus(), 2000);
+        window.setTimeout(() => this.clearStatus(), 2000);
         return;
       }
       this.setStatus(`📚 找到 ${queue.length} 张卡片，已打开复习面板`, "done");
-      new ReviewModal(this.app, this.plugin, queue, () => this.refresh()).open();
-      setTimeout(() => this.clearStatus(), 3000);
+      new ReviewModal(this.app, this.plugin, queue, uiAction(() => this.refresh())).open();
+      window.setTimeout(() => this.clearStatus(), 3000);
     } catch (e: unknown) {
       this.setStatus(`❌ ${(e instanceof Error ? e.message : String(e)).substring(0, 80)}`, "error");
     } finally {
@@ -633,7 +634,7 @@ export class SparksView extends ItemView {
       this.refreshWikiPanel();
       await this.app.workspace.getLeaf(false).openFile(report);
       this.setStatus("健康检查完成 · " + issues.length + " 项问题", "done");
-      setTimeout(() => this.clearStatus(), 3000);
+      window.setTimeout(() => this.clearStatus(), 3000);
     } catch (e: unknown) {
       this.setStatus(`❌ ${(e instanceof Error ? e.message : String(e)).substring(0, 80)}`, "error");
     } finally {
@@ -649,9 +650,9 @@ export class SparksView extends ItemView {
       this.setStatus("📊 正在生成周报...");
       const path = await generateWeeklyReport(this.app, this.settings, stats);
       const file = this.app.vault.getAbstractFileByPath(path);
-      if (file) await this.app.workspace.getLeaf(false).openFile(file as any);
+      if (file instanceof TFile) await this.app.workspace.getLeaf(false).openFile(file);
       this.setStatus("✅ 周报已生成并打开", "done");
-      setTimeout(() => this.clearStatus(), 3000);
+      window.setTimeout(() => this.clearStatus(), 3000);
     } catch (e: unknown) {
       this.setStatus(`❌ ${(e instanceof Error ? e.message : String(e)).substring(0, 80)}`, "error");
     } finally {
@@ -672,7 +673,7 @@ export class SparksView extends ItemView {
       } else {
         this.setStatus("✅ 排版整理完成", "done");
       }
-      setTimeout(() => this.clearStatus(), 3000);
+      window.setTimeout(() => this.clearStatus(), 3000);
     } catch (e: unknown) {
       this.setStatus(`❌ ${(e instanceof Error ? e.message : String(e)).substring(0, 80)}`, "error");
     } finally {
@@ -689,7 +690,7 @@ export class SparksView extends ItemView {
       this.setStatus("✍️ 正在分析笔记...");
       await continueWriting(this.app, editor, view, this.provider);
       this.setStatus("✅ 写作建议已插入", "done");
-      setTimeout(() => this.clearStatus(), 3000);
+      window.setTimeout(() => this.clearStatus(), 3000);
     } catch (e: unknown) {
       this.setStatus(`❌ ${(e instanceof Error ? e.message : String(e)).substring(0, 80)}`, "error");
     } finally {
@@ -723,7 +724,7 @@ export class SparksView extends ItemView {
 
   // ─── UI 辅助 ───
 
-  private getActiveEditor(): { editor: any; view: MarkdownView } | null {
+  private getActiveEditor(): { editor: MarkdownView["editor"]; view: MarkdownView } | null {
     // 1. 先尝试当前激活的 markdown 视图
     const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
     if (activeView?.file && activeView.editor) {
@@ -732,36 +733,33 @@ export class SparksView extends ItemView {
     // 2. 点击侧边栏后 SparksView 激活，markdown 视图不再是 active
     //    从主编辑区（.mod-root）找 markdown 面板
     const leaves = this.app.workspace.getLeavesOfType("markdown");
-    const mainLeaf = leaves.find((l) =>
-      (l as any).containerEl?.closest(".mod-root")
-    ) || leaves.find((l) => !(l as any).isFloating) || leaves[0];
-    const view = mainLeaf?.view as MarkdownView;
-    if (!view?.file || !view.editor) return null;
+    const mainLeaf = leaves.find(leaf => leaf.getRoot() === this.app.workspace.rootSplit)
+      ?? leaves[0];
+    const view = mainLeaf?.view;
+    if (!(view instanceof MarkdownView) || !view.file) return null;
     return { editor: view.editor, view };
   }
 
   private stat(parent: HTMLElement, icon: string, value: number, label: string) {
     const card = parent.createDiv({ cls: "pw-stat-card" });
-    card.createSpan({ cls: "value" }).innerHTML = `${iconHTML(icon, 18)} ${value}`;
+    appendIcon(card.createSpan({ cls: "value" }), icon, 18, String(value));
     card.createSpan({ cls: "label", text: label });
   }
 
   private actionBtn(parent: HTMLElement, icon: string, text: string, onClick: () => Promise<void>) {
     const btn = parent.createEl("button", { cls: "pw-action-btn" });
-    btn.innerHTML = `${iconHTML(icon, 13)} ${text}`;
-    const original = btn.innerHTML;
-    btn.addEventListener("click", async () => {
+    appendIcon(btn, icon, 13, text);
+    btn.addEventListener("click", uiAction(async () => {
       if (this.busy) return;
       btn.disabled = true;
       btn.addClass("pw-action-loading");
       try {
         await onClick();
       } finally {
-        btn.innerHTML = original;
         btn.disabled = false;
         btn.removeClass("pw-action-loading");
       }
-    });
+    }));
     return btn;
   }
 }

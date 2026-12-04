@@ -16,7 +16,11 @@ export class StylePickerModal extends FuzzySuggestModal<string> {
     return item;
   }
 
-  async onChooseItem(style: string): Promise<void> {
+  onChooseItem(style: string): void {
+    void this.applyStyle(style);
+  }
+
+  private async applyStyle(style: string): Promise<void> {
     try {
       new Notice(`正在改写为${style}风格...`);
       await rewriteStyle(this.editor, this.view, this.provider, style);

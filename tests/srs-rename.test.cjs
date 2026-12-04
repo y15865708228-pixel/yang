@@ -1,3 +1,4 @@
+globalThis.window = globalThis;
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const test = require("node:test");
@@ -467,4 +468,12 @@ test("启动后配置 Chat 即可自动命名；模板、人工标题、撤销�
   disabled.path = "Notes/人工标题.md";
   await tick();
   assert.equal(remote.length, 1);
+});
+
+test("复习跳过当前库的自定义配置目录，保留同前缀资料目录", async () => {
+  const files = ["配置/插件说明.md", "配置资料/复习笔记.md"].map(path =>
+    Object.assign(new TFile(path), { content: "是什么::自己的答案" }));
+  const { plugin, queue } = await openVault({}, files);
+  plugin.app.vault.configDir = "配置";
+  assert.deepEqual((await queue()).map(card => card.filePath), [files[1].path]);
 });

@@ -235,8 +235,10 @@ A：支持。已做移动端适配（响应式布局 + 长按菜单）。将插�
 ```bash
 git clone https://github.com/y15865708228-pixel/yang.git
 cd yang
-npm install
-npm run dev    # 开发模式（热重载）
+npm ci
+npm run lint
+npm test
+npm run dev    # 开发构建
 npm run build  # 生产构建
 ```
 
@@ -392,7 +394,9 @@ A: Yes. Responsive layout with long-press support. Copy plugin files to your mob
 ```bash
 git clone https://github.com/y15865708228-pixel/yang.git
 cd yang
-npm install
+npm ci
+npm run lint
+npm test
 npm run dev
 npm run build
 ```

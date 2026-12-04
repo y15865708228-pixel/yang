@@ -19,7 +19,7 @@ export async function completeDashboardTask(app: App, settings: PenseaSettings, 
     const line = lines[task.line] ?? "";
     // A comment can precede the visible checkbox. Confirm which occurrence the journal parser actually saw.
     for (const marker of line.matchAll(/\[ \]/g)) {
-      const at = marker.index! + 1;
+      const at = marker.index + 1;
       lines[task.line] = line.slice(0, at) + "x" + line.slice(at + 1);
       const changed = lines.join("\n");
       const checked = journalTasks(changed)[task.index - 1];

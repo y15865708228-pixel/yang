@@ -72,16 +72,16 @@ function synchronize(app: App, settings: PenseaSettings, provider: LLMProvider, 
     }
   };
   const previous = pending.get(plugin) ?? Promise.resolve();
-  const task = previous.catch(() => {}).then(async () => {
+  const task = previous.catch(() => undefined).then(async () => {
     assertConfig();
     const source = new WikiReadBatch(app, settings);
     const data = await plugin.readPluginData();
     const storedMeta = data?.embeddingIndexMeta as Meta | undefined;
     const compatible = storedMeta?.version === 2 && storedMeta.space === signature;
     const old = (compatible && data?.embeddingIndex || {}) as Index;
-    let dimension = compatible && !rebuild ? storedMeta!.dimension : 0;
+    let dimension = compatible && !rebuild ? storedMeta.dimension : 0;
     const files = app.vault.getMarkdownFiles().filter(f => isWikiContentPage(f.path, settings.wikiPath, settings.templatesPath));
-    const index: Index = Object.create(null);
+    const index = Object.create(null) as Index;
     const checked: Page[] = [], changed: Page[] = [];
     let needsSave = !compatible || rebuild || files.length !== Object.keys(old).length;
     for (const file of files) {

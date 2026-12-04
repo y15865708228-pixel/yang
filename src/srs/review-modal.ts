@@ -1,5 +1,6 @@
+import { uiAction } from "../utils/ui-action";
 import { App, Modal, Notice } from "obsidian";
-import type { ReviewCard, PenseaPlugin } from "../types";
+import type { ReviewCard, PenseaPlugin, Rating } from "../types";
 import { applyReview } from "./review-scheduler";
 import { previewInterval, formatInterval } from "./sm2";
 
@@ -37,15 +38,13 @@ export class ReviewModal extends Modal {
     contentEl.addClass("pw-review-modal");
 
     // 进度
-    const progress = contentEl.createDiv({ cls: "pw-review-progress" });
-    progress.style.cssText = "text-align:center;color:var(--text-muted);font-size:0.85em;margin-bottom:12px;";
-    progress.textContent = `${this.currentIdx + 1} / ${this.cards.length}`;
+    contentEl.createDiv({ cls: "pw-review-progress", text: `${this.currentIdx + 1} / ${this.cards.length}` });
 
     // 标题
     const heading = contentEl.createDiv({ cls: "pw-review-heading" });
     heading.createEl("h3", { text: card.title });
     const sourceButton = heading.createEl("button", { text: "打开原笔记", cls: "pw-review-source" });
-    sourceButton.addEventListener("click", async () => {
+    sourceButton.addEventListener("click", uiAction(async () => {
       if (this.app.vault.getAbstractFileByPath(card.file.path) !== card.file) {
         new Notice("原笔记已移除，请重新打开复习队列。");
         return;
@@ -56,28 +55,22 @@ export class ReviewModal extends Modal {
         this.close();
         this.app.workspace.setActiveLeaf(leaf, { focus: true });
       } catch { new Notice("打开原笔记失败，请重试。"); }
-    });
-    const stageEl = contentEl.createEl("span", {
+    }));
+    contentEl.createSpan({
       cls: "pw-review-stage",
       text: `复习方式 · ${card.stage}`,
     });
-    stageEl.style.cssText = "color:var(--text-muted);font-size:0.85em;margin-bottom:16px;display:block;";
 
     const study = contentEl.createDiv();
     if (card.cardType === "flashcard") {
       // ─── 闪卡模式：先看正面，翻转看背面 ───
-      const front = study.createDiv({ cls: "card-front" });
-      front.style.cssText = "padding:16px;background:var(--background-secondary);border-radius:8px;margin-bottom:16px;white-space:pre-wrap;";
-      front.textContent = card.frontContent;
+      study.createDiv({ cls: "card-front pw-flashcard-face", text: card.frontContent });
 
-      const revealBtn = study.createEl("button", { text: "显示答案", cls: "mod-cta" });
-      revealBtn.style.cssText = "display:block;margin:0 auto 16px;";
+      const revealBtn = study.createEl("button", { text: "显示答案", cls: "mod-cta pw-review-reveal" });
       revealBtn.addEventListener("click", () => {
         revealBtn.remove();
         // 显示背面
-        const back = study.createDiv({ cls: "card-back" });
-        back.style.cssText = "padding:16px;background:var(--background-primary-alt);border-radius:8px;margin-bottom:16px;border-top:2px solid var(--interactive-accent);white-space:pre-wrap;";
-        back.textContent = card.backContent || "";
+        study.createDiv({ cls: "card-back pw-flashcard-face", text: card.backContent || "" });
         // 显示评分按钮
         this.showRatingButtons(study, card);
       });
@@ -96,8 +89,7 @@ export class ReviewModal extends Modal {
     }
 
     // 跳过按钮
-    const skipBtn = contentEl.createEl("button", { text: "跳过", cls: "mod-muted" });
-    skipBtn.style.cssText = "display:block;margin:12px auto 0;";
+    const skipBtn = contentEl.createEl("button", { text: "跳过", cls: "mod-muted pw-review-skip" });
     skipBtn.addEventListener("click", () => {
       this.currentIdx++;
       this.showCard();
@@ -108,7 +100,7 @@ export class ReviewModal extends Modal {
     const btnRow = contentEl.createDiv({ cls: "rating-buttons" });
     const isFirst = card.reviewData.repetitions === 0;
 
-    const ratings: { label: string; cls: string; value: number; firstHint: string }[] = [
+    const ratings: { label: string; cls: string; value: Rating; firstHint: string }[] = [
       { label: "忘了", cls: "again", value: 1, firstHint: "重头再来" },
       { label: "模糊", cls: "hard", value: 2, firstHint: "重头再来" },
       { label: "记得", cls: "good", value: 3, firstHint: "→ 6天后再见" },
@@ -121,16 +113,16 @@ export class ReviewModal extends Modal {
       if (isFirst) {
         btn.createDiv({ cls: "rating-hint", text: r.firstHint });
       } else {
-        const days = previewInterval(card.reviewData, r.value as any);
+        const days = previewInterval(card.reviewData, r.value);
         btn.createDiv({ cls: "rating-hint", text: formatInterval(days) });
       }
-      btn.addEventListener("click", async () => {
+      btn.addEventListener("click", uiAction(async () => {
         const filePath = card.file.path;
         const cardId = filePath + card.cardId.slice(card.filePath.length);
         await applyReview(this.plugin, cardId, filePath, r.value);
         this.currentIdx++;
         this.showCard();
-      });
+      }));
     }
   }
 

@@ -1,4 +1,5 @@
 import { App, Modal, Notice, PluginSettingTab, Setting, TextComponent } from "obsidian";
+import type { SettingDefinitionItem } from "obsidian";
 import type PenseaPlugin from "./main";
 import { DEFAULT_SETTINGS } from "./types";
 import type { PenseaSettings } from "./types";
@@ -11,6 +12,11 @@ import type { TemplateStatus } from "./init/templates";
 import { installSelectedTemplate } from "./init/scaffolder";
 
 type AISection = "chat" | "embedding";
+type Field = { name: string; desc?: string; render: (row: Setting) => void };
+type Group = { type: "group"; heading: string; items: Field[] };
+type Page = { type: "page"; name: string; items: (Group | Field)[] };
+const advancedTitle = "Chat 模型与 API 地址";
+const vectorTitle = "语义向量检索（Embedding，可选）";
 const tabs = new WeakMap<App, PenseaSettingTab>();
 
 export function openPenseaSettings(app: App, section: AISection = "chat"): void {
@@ -21,7 +27,7 @@ export function openPenseaSettings(app: App, section: AISection = "chat"): void 
 }
 
 export function promptForAISettings(app: App, section: AISection = "chat"): void {
-  const fragment = document.createDocumentFragment();
+  const fragment = createFragment();
   fragment.appendText(section === "chat"
     ? "这项功能需要 Chat 模型。请配置服务密钥，或选择已启动的本地模型。 "
     : "这项功能需要向量模型。你也可以继续使用内置中文检索。 ");
@@ -32,6 +38,7 @@ export function promptForAISettings(app: App, section: AISection = "chat"): void
 
 export class PenseaSettingTab extends PluginSettingTab {
   private vectorOpen = false;
+  private directVector = false;
   private advancedOpen = false;
   private chatField?: HTMLSelectElement;
   private embeddingField?: HTMLSelectElement;
@@ -43,18 +50,80 @@ export class PenseaSettingTab extends PluginSettingTab {
   }
 
   focusSection(section: AISection): void {
-    if (section === "embedding" && this.embeddingDetails) {
+    if (section === "embedding") {
       this.vectorOpen = true;
-      this.embeddingDetails.open = true;
+      if (this.embeddingDetails) this.embeddingDetails.open = true;
+      else if (typeof this.update === "function") {
+        this.directVector = true;
+        this.update();
+      }
     }
     const field = section === "embedding" ? this.embeddingField : this.chatField;
     field?.focus();
     field?.scrollIntoView({ block: "nearest" });
   }
 
+  hide(): void {
+    this.directVector = false;
+    this.embeddingDetails = undefined;
+    this.chatField = undefined;
+    this.embeddingField = undefined;
+  }
+
+  private refreshSettings(): void {
+    if (typeof this.update === "function") this.update();
+    else this.display();
+  }
+
+  getSettingDefinitions(): SettingDefinitionItem[] {
+    return this.settingsLayout().flatMap((item): SettingDefinitionItem[] => {
+      // When opened from a missing-key notice, put the requested fields directly on screen.
+      if (item.type === "page" && item.name === vectorTitle && this.directVector) return item.items;
+      if (item.type === "page" && item.name === advancedTitle && this.needsAdvancedFields()) return item.items;
+      return [item];
+    });
+  }
+
+  private needsAdvancedFields(): boolean {
+    const config = this.plugin.settings.llm;
+    return this.advancedOpen || !config.model || config.baseURL.includes("{") ||
+      !chatPresets.some(preset => matchesPreset(preset, config.baseURL));
+  }
+
+  // Earlier app versions render the same fields with native details/summary disclosures.
   display(): void {
     const { containerEl } = this;
     containerEl.empty();
+    const render = (container: HTMLElement, item: Group | Page | Field): void => {
+      if (!("type" in item)) {
+        const row = new Setting(container).setName(item.name);
+        if (item.desc) row.setDesc(item.desc);
+        item.render(row);
+        return;
+      }
+      if (item.type === "group") {
+        new Setting(container).setName(item.heading).setHeading();
+        item.items.forEach(field => render(container, field));
+        return;
+      }
+      const details = container.createEl("details");
+      details.createEl("summary", { text: item.name });
+      if (item.name === vectorTitle) {
+        this.embeddingDetails = details;
+        details.open = this.vectorOpen;
+        details.ontoggle = () => { if (details.isConnected) this.vectorOpen = details.open; };
+      } else if (item.name === advancedTitle) {
+        details.open = this.needsAdvancedFields();
+        details.ontoggle = () => { if (details.isConnected) this.advancedOpen = details.open; };
+      }
+      item.items.forEach(child => render(details, child));
+    };
+    this.settingsLayout().forEach(item => render(containerEl, item));
+  }
+
+  private settingsLayout(): (Group | Page)[] {
+    const chat: Field[] = [], advanced: Field[] = [], vector: Field[] = [], vault: Field[] = [];
+    const sparks: Field[] = [], review: Field[] = [], reset: Field[] = [];
     const config = this.plugin.settings.llm;
     const save = () => this.plugin.saveSettings();
     let chatKey: TextComponent | undefined, vectorKey: TextComponent | undefined;
@@ -86,10 +155,9 @@ export class PenseaSettingTab extends PluginSettingTab {
       config.embeddingBaseURL = address;
     };
 
-    containerEl.createEl("h2", { text: "Pensea 设置" });
     const chatPreset = chatPresets.find(p => matchesPreset(p, config.baseURL));
     const changedModel = !!chatPreset?.model && chatPreset.model !== config.model;
-    new Setting(containerEl).setName("Chat 服务").addDropdown(dd => {
+    chat.push({ name: "Chat 服务", render: row => { row.addDropdown(dd => {
       chatPresets.forEach(p => dd.addOption(p.id, p.label));
       dd.addOption("custom", "自定义兼容服务").setValue(chatPreset?.id ?? "custom");
       this.chatField = dd.selectEl;
@@ -102,44 +170,40 @@ export class PenseaSettingTab extends PluginSettingTab {
         config.model = preset?.model ?? "";
         this.advancedOpen = !preset || preset.id === "ali" || !config.model;
         await save();
-        this.display();
+        this.refreshSettings();
       });
-    });
+    }); } });
 
-    new Setting(containerEl).setName("Chat API Key").setDesc("本机运行的模型可留空。").addText(text => {
+    chat.push({ name: "Chat API Key", desc: "本机运行的模型可留空。", render: row => { row.addText(text => {
       chatKey = text;
       text.inputEl.type = "password";
       text.setValue(config.apiKey).onChange(async value => { config.apiKey = value.trim(); await save(); });
-    });
-    const advanced = containerEl.createEl("details");
-    advanced.open = this.advancedOpen || !chatPreset || !config.model || config.baseURL.includes("{");
-    advanced.createEl("summary", { text: "Chat 模型与 API 地址" });
-    advanced.ontoggle = () => { if (advanced.isConnected) this.advancedOpen = advanced.open; };
-    new Setting(advanced).setName("Chat API 地址").setDesc(chatPreset?.id === "ali"
-      ? "将 {WorkspaceId} 替换为北京地域业务空间 ID。" : "填写服务的 Base URL。").addText(text =>
+    }); } });
+    advanced.push({ name: "Chat API 地址", desc: chatPreset?.id === "ali"
+      ? "将 {WorkspaceId} 替换为北京地域业务空间 ID。" : "填写服务的 Base URL。", render: row => { row.addText(text =>
       text.setValue(config.baseURL).onChange(async value => {
         const address = value.trim();
         const moved = !sameCredentialScope(config.baseURL, address);
         setChatAddress(address);
         if (moved) config.provider = detectProvider(address);
         await save();
-      }));
-    new Setting(advanced).setName("Chat 模型 ID").addText(text =>
-      text.setValue(config.model).onChange(async value => { config.model = value.trim(); await save(); }));
+      })); } });
+    advanced.push({ name: "Chat 模型 ID", render: row => { row.addText(text =>
+      text.setValue(config.model).onChange(async value => { config.model = value.trim(); await save(); })); } });
     if (changedModel) {
-      new Setting(advanced).setName("服务当前预设").setDesc(chatPreset!.model).addButton(btn =>
+      advanced.push({ name: "服务当前预设", desc: chatPreset.model, render: row => { row.addButton(btn =>
         btn.setButtonText("使用这个模型").onClick(async () => {
-          config.model = chatPreset!.model;
+          config.model = chatPreset.model;
           await save();
-          this.display();
-        }));
+          this.refreshSettings();
+        })); } });
     }
-    new Setting(advanced).setName("温度").setDesc("支持自定义采样的模型使用此设置。").addSlider(slider =>
-      slider.setLimits(0, 1, 0.1).setValue(config.temperature ?? 0.3).setDynamicTooltip().onChange(async value => {
+    advanced.push({ name: "温度", desc: "支持自定义采样的模型使用此设置。", render: row => { row.addSlider(slider =>
+      slider.setLimits(0, 1, 0.1).setValue(config.temperature ?? 0.3).onChange(async value => {
         config.temperature = value;
         await save();
-      }));
-    new Setting(containerEl).addButton(button => button.setButtonText("测试 Chat").onClick(async () => {
+      })); } });
+    chat.push({ name: "Chat 连接", render: row => { row.addButton(button => button.setButtonText("测试 Chat").onClick(async () => {
       const provider = createChatProvider(config);
       if (!provider) { new Notice("请检查 Chat 模型、API 地址与密钥。本机服务可免 Key。"); return; }
       button.setDisabled(true);
@@ -147,17 +211,12 @@ export class PenseaSettingTab extends PluginSettingTab {
         await provider.chat([{ role: "user", content: "请仅回复 OK。" }]);
         new Notice("Chat 连接成功。");
       } catch (error) { new Notice(String(error)); } finally { button.setDisabled(false); }
-    }));
+    })); } });
 
-    const details = containerEl.createEl("details");
-    this.embeddingDetails = details;
-    details.open = this.vectorOpen;
-    details.ontoggle = () => { if (details.isConnected) this.vectorOpen = details.open; };
-    details.createEl("summary", { text: "语义向量检索（Embedding，可选）" });
     const enabled = config.embeddingEnabled ?? Boolean(config.embeddingModel);
     const vectorAddress = config.embeddingBaseURL || config.baseURL;
     const vectorPreset = embeddingPresets.find(p => matchesPreset(p, vectorAddress) && p.model === config.embeddingModel);
-    new Setting(details).setName("检索方式").addDropdown(dd => {
+    vector.push({ name: "检索方式", render: row => { row.addDropdown(dd => {
       dd.addOption("off", "不启用（使用内置中文全文与双链检索 — 推荐）");
       embeddingPresets.forEach(p => dd.addOption(p.id, p.label));
       dd.addOption("custom", "自定义兼容服务");
@@ -178,26 +237,26 @@ export class PenseaSettingTab extends PluginSettingTab {
           config.embeddingProtocol = "openai-compat";
         }
         await save();
-        this.display();
+        this.refreshSettings();
       });
-    });
+    }); } });
     if (enabled) {
-      new Setting(details).setName("Embedding API 地址").setDesc(vectorPreset?.id === "ali"
-        ? "将 {WorkspaceId} 替换为实际业务空间 ID。" : "历史配置沿用已有地址。留空时使用 Chat 地址。").addText(text =>
+      vector.push({ name: "Embedding API 地址", desc: vectorPreset?.id === "ali"
+        ? "将 {WorkspaceId} 替换为实际业务空间 ID。" : "历史配置沿用已有地址。留空时使用 Chat 地址。", render: row => { row.addText(text =>
         text.setValue(config.embeddingBaseURL ?? "").onChange(async value => {
           setVectorAddress(value.trim());
           config.embeddingProtocol = detectProvider(config.embeddingBaseURL || config.baseURL) === "gemini"
             ? "gemini" : "openai-compat";
           await save();
-        }));
-      new Setting(details).setName("Embedding 模型 ID").addText(text =>
-        text.setValue(config.embeddingModel ?? "").onChange(async value => { config.embeddingModel = value.trim(); await save(); }));
-      new Setting(details).setName("Embedding API Key").setDesc("同一服务可沿用 Chat 密钥，本机服务可留空。").addText(text => {
+        })); } });
+      vector.push({ name: "Embedding 模型 ID", render: row => { row.addText(text =>
+        text.setValue(config.embeddingModel ?? "").onChange(async value => { config.embeddingModel = value.trim(); await save(); })); } });
+      vector.push({ name: "Embedding API Key", desc: "同一服务可沿用 Chat 密钥，本机服务可留空。", render: row => { row.addText(text => {
         vectorKey = text;
         text.inputEl.type = "password";
         text.setValue(config.embeddingApiKey ?? "").onChange(async value => { config.embeddingApiKey = value.trim(); await save(); });
-      });
-      new Setting(details).addButton(button => button.setButtonText("测试 Embedding").onClick(async () => {
+      }); } });
+      vector.push({ name: "Embedding 连接", render: row => { row.addButton(button => button.setButtonText("测试 Embedding").onClick(async () => {
         const provider = createEmbeddingProvider(config);
         if (!provider) { new Notice("请检查 Embedding 模型、API 地址与密钥。本机服务可免 Key。"); return; }
         button.setDisabled(true);
@@ -209,13 +268,8 @@ export class PenseaSettingTab extends PluginSettingTab {
           }
           new Notice("Embedding 连接成功（" + query.length + " 维）。");
         } catch (error) { new Notice(String(error)); } finally { button.setDisabled(false); }
-      }));
+      })); } });
     }
-
-    const vaultDetails = containerEl.createEl("details");
-    vaultDetails.createEl("summary", { text: "笔记库、模板与复习设置" });
-    // ─── Vault 路径 ───
-    vaultDetails.createEl("h3", { text: "Vault 路径配置" });
 
     const pathSettings: { key: keyof PenseaSettings; label: string }[] = [
       { key: "inboxPath", label: "Inbox 路径" },
@@ -230,77 +284,69 @@ export class PenseaSettingTab extends PluginSettingTab {
     ];
 
     for (const ps of pathSettings) {
-      new Setting(vaultDetails)
-        .setName(ps.label)
-        .addText((text) =>
+      vault.push({ name: ps.label, render: row => { row.addText((text) =>
           text
             .setValue(this.plugin.settings[ps.key] as string)
             .onChange(async (value) => {
               (this.plugin.settings[ps.key] as string) = value;
               await this.plugin.saveSettings();
             })
-        );
+        ); } });
     }
 
-    new Setting(vaultDetails)
-      .setName("模板管理")
-      .setDesc("查看默认模板的升级状态，或按需安装人物、习惯、清单和通用笔记模板。")
-      .addButton(button => button.setButtonText("查看模板").onClick(() => this.showTemplates()));
+    vault.push({ name: "模板管理", desc: "查看默认模板的升级状态，或按需安装人物、习惯、清单和通用笔记模板。", render: row => { row.addButton(button => button.setButtonText("查看模板").onClick(() => this.showTemplates())); } });
 
     // ─── Sparks ───
-    vaultDetails.createEl("h3", { text: "Sparks 灵感池" });
 
-    new Setting(vaultDetails)
-      .setName("🫧 过期天数")
-      .setDesc("超过此天数未处理则标红")
-      .addText((text) =>
+    sparks.push({ name: "🫧 过期天数", desc: "超过此天数未处理则标红", render: row => { row.addText((text) =>
         text
           .setValue(String(this.plugin.settings.staleThresholdHatch))
           .onChange(async (value) => {
             this.plugin.settings.staleThresholdHatch = Number(value) || 3;
             await this.plugin.saveSettings();
           })
-      );
+      ); } });
 
-    new Setting(vaultDetails)
-      .setName("🔥 过期天数")
-      .setDesc("超过此天数未推进则标橙")
-      .addText((text) =>
+    sparks.push({ name: "🔥 过期天数", desc: "超过此天数未推进则标橙", render: row => { row.addText((text) =>
         text
           .setValue(String(this.plugin.settings.staleThresholdIncubate))
           .onChange(async (value) => {
             this.plugin.settings.staleThresholdIncubate = Number(value) || 7;
             await this.plugin.saveSettings();
           })
-      );
+      ); } });
 
     // ─── 间隔重复 ───
-    vaultDetails.createEl("h3", { text: "间隔重复" });
 
-    new Setting(vaultDetails)
-      .setName("默认难度因子")
-      .setDesc("SM-2 初始 ease factor（建议 2.5）")
-      .addText((text) =>
+    review.push({ name: "默认难度因子", desc: "SM-2 初始 ease factor（建议 2.5）", render: row => { row.addText((text) =>
         text
           .setValue(String(this.plugin.settings.defaultEaseFactor))
           .onChange(async (value) => {
             this.plugin.settings.defaultEaseFactor = Number(value) || 2.5;
             await this.plugin.saveSettings();
           })
-      );
+      ); } });
 
     // ─── 重置 ───
-    vaultDetails.createEl("h3", { text: "重置" });
 
-    new Setting(vaultDetails)
-      .setName("恢复默认设置")
-      .addButton((btn) =>
+    reset.push({ name: "恢复默认设置", render: row => { row.addButton((btn) =>
         btn.setButtonText("重置").onClick(async () => {
           Object.assign(this.plugin.settings, DEFAULT_SETTINGS, { llm: { ...DEFAULT_SETTINGS.llm } });
           await this.plugin.saveSettings();
-          this.display();
+          this.refreshSettings();
         })
-      );
+      ); } });
+    return [
+      { type: "group", heading: "聊天模型", items: chat },
+      { type: "page", name: advancedTitle, items: advanced },
+      { type: "page", name: vectorTitle, items: vector },
+      { type: "page", name: "笔记库、模板与复习设置", items: [
+        { type: "group", heading: "Vault 路径配置", items: vault },
+        { type: "group", heading: "Sparks 灵感池", items: sparks },
+        { type: "group", heading: "间隔重复", items: review },
+        { type: "group", heading: "重置", items: reset },
+      ] },
+    ];
   }
 
   private showTemplates(): void {
@@ -316,7 +362,7 @@ export class PenseaSettingTab extends PluginSettingTab {
     const render = async () => {
       modal.contentEl.empty();
       for (const [label, names] of [["默认模板", defaultTemplateNames], ["可选模板", optionalTemplateNames]] as const) {
-        modal.contentEl.createEl("h3", { text: label });
+        new Setting(modal.contentEl).setName(label).setHeading();
         for (const name of names) {
           const status = await inspectTemplate(this.app, this.plugin.settings, name);
           const row = new Setting(modal.contentEl).setName(name).setDesc(descriptions[status]);

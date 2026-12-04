@@ -1,4 +1,5 @@
 import { App, TFile, normalizePath, parseYaml } from "obsidian";
+import { isRecord } from "../utils/records";
 import { readNote } from "./templates";
 
 export type NoteProperties = Record<string, unknown>;
@@ -14,9 +15,9 @@ export function splitNote(text: string): { yaml: string; body: string } {
 
 export function parseProperties(yaml: string): NoteProperties {
   if (!yaml.trim()) return {};
-  const fields = parseYaml(yaml);
+  const fields: unknown = parseYaml(yaml);
   if (fields == null) return {};
-  if (typeof fields !== "object" || Array.isArray(fields)) throw new Error("笔记属性需要使用键值格式");
+  if (!isRecord(fields)) throw new Error("笔记属性需要使用键值格式");
   return fields;
 }
 

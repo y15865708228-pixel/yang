@@ -55,7 +55,7 @@ function citedAnswer(raw: string, evidence: WikiCitation[]) {
           parts.push({ text: match[0], source });
         }
       } else append(match[2] !== undefined ? match[2].split("|").pop()! : match[3] ?? match[0]);
-      offset = match.index! + match[0].length;
+      offset = match.index + match[0].length;
     }
     append(line.slice(offset));
   }
@@ -87,12 +87,12 @@ function fusedPaths(local: string[], semantic: string[]): string[] {
 }
 
 async function bounded<T>(job: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timer: number | undefined;
   try {
     return await Promise.race([job, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("向量查询超时")), ms);
+      timer = window.setTimeout(() => reject(new Error("向量查询超时")), ms);
     })]);
-  } finally { clearTimeout(timer); }
+  } finally { window.clearTimeout(timer); }
 }
 
 export async function queryWiki(app: App, plugin: PenseaPlugin, provider: LLMProvider, question: string,

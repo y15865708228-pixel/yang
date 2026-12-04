@@ -1,5 +1,8 @@
+globalThis.window = globalThis;
 const assert = require("node:assert/strict");
 const path = require("node:path");
+const { EventEmitter, once } = require("node:events");
+const notices = new EventEmitter();
 const test = require("node:test");
 const { compileFunction } = require("node:vm");
 const { buildSync } = require("esbuild");
@@ -12,9 +15,10 @@ const { outputFiles } = buildSync({
 const entry = { exports: {} };
 const { parseYaml, stringifyYaml } = require("./mock-flow-yaml.cjs");
 const obsidian = {
+  getIcon: id => Object.assign(new Element(), { tag: "svg", iconId: id }),
   parseYaml, stringifyYaml, moment: require("moment"),
   ItemView: class {}, Modal: class {}, TFile: class {}, TFolder: class {},
-  Notice: class {}, normalizePath: path.posix.normalize,
+  Notice: class { constructor(message) { notices.emit("notice", message); } }, normalizePath: path.posix.normalize,
 };
 compileFunction(outputFiles[0].text, ["module", "exports", "require"])(
   entry, entry.exports, name => name === "obsidian" ? obsidian : require(name),
@@ -23,13 +27,16 @@ const { SparksView } = entry.exports;
 
 class Element {
   children = [];
-  style = {};
+  setCssProps(props) { this.cssProps = props; }
+  appendText(text) { this.textContent = (this.textContent || "") + text; }
   listeners = new Map();
   value = "";
   constructor(cls) { this.cls = cls; }
   focus() { this.focused = true; }
   addClass() {}
   removeClass() {}
+  setAttribute(key, value) { (this.attr ??= {})[key] = value; }
+  appendChild(child) { child.parentElement = this; this.children.push(child); return child; }
   setText(text) { this.textContent = text; }
   empty() { this.children = []; }
   createEl(tag, options) {
@@ -44,7 +51,10 @@ class Element {
   createDiv(options) { return this.createEl("div", options); }
   createSpan(options) { return this.createEl("span", options); }
   addEventListener(name, handler) { this.listeners.set(name, handler); }
-  fire(name, event) { return this.listeners.get(name)?.(event); }
+  async fire(name, event) {
+    this.listeners.get(name)?.(event);
+    await new Promise(resolve => setImmediate(resolve));
+  }
   find(cls) {
     if (this.cls === cls) return this;
     for (const child of this.children) {
@@ -95,10 +105,12 @@ test("Enter confirming IME composition does not create a spark", async () => {
   await view.refresh();
   type("候选词");
   await enter({ isComposing: true });
-  await enter({ keyCode: 229 });
   assert.equal(files.size, 0);
   assert.equal(field().value, "候选词");
+  const confirmation = once(notices, "notice");
   await enter();
+  assert.match((await confirmation)[0], /灵感已创建/);
+  await new Promise(resolve => setImmediate(resolve));
   assert.ok(files.has("Sparks/候选词.md"));
   assert.equal(field().value, "");
 });
@@ -113,10 +125,15 @@ test("duplicate names and failed writes preserve the exact draft for retry", asy
   const create = vault.create;
   vault.create = async () => { throw Error("disk full"); };
   type(" 修改后 ");
+  const failed = once(notices, "notice");
   await enter();
+  assert.match((await failed)[0], /disk full/);
   assert.equal(field().value, " 修改后 ");
   vault.create = create;
+  const saved = once(notices, "notice");
   await enter();
+  assert.match((await saved)[0], /灵感已创建/);
+  await new Promise(resolve => setImmediate(resolve));
   assert.ok(files.has("Sparks/修改后.md"));
   assert.equal(field().value, "");
 });
@@ -148,6 +165,7 @@ test("顶部统计卡只展示状态，没有导航、焦点或激活操作", as
   const { view, opened, field } = await openBoard();
   const cards = view.contentEl.find("pw-stats-row").children;
   assert.deepEqual(cards.map(el => el.find("label").textContent), ["Inbox", "Sparks", "待复习", "Wiki"]);
+  assert.deepEqual(cards.map(card => card.find("value").children[0].iconId), ["pw-inbox", "pw-spark", "pw-review", "pw-wiki"]);
   for (const card of cards) {
     assert.equal(card.tag, "div");
     assert.deepEqual(card.attr, {});
@@ -243,5 +261,17 @@ test("复习快捷按钮连续点击不会同时启动两次队列读取", async
   assert.equal(reads, 1);
   release({});
   await first;
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(view.busy, false);
+});
+
+test("快捷按钮的异步错误可见，按钮可再次操作", async () => {
+  const { view } = await openBoard();
+  view.doLint = async () => { throw Error("体检报告写入失败"); };
+  const alert = once(notices, "notice");
+  const health = view.contentEl.find("pw-quick-actions").children[2];
+  await health.fire("click");
+  assert.match((await alert)[0], /体检报告写入失败/);
+  assert.equal(health.disabled, false);
+  assert.equal(health.children[0].iconId, "pw-health");
 });

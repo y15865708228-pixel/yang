@@ -15,7 +15,9 @@ interface Context {
 
 export function flowName(text: string): string {
   const firstLine = text.trim().split(/\r?\n/, 1)[0];
-  let name = Array.from(firstLine.replace(/[\x00-\x1f/\\?%*:|"<>#^[\]]/g, "-")).slice(0, 50).join("").replace(/[. ]+$/, "");
+  let name = Array.from(firstLine).slice(0, 50)
+    .map(char => char.charCodeAt(0) < 32 || /[/\\?%*:|"<>#^[\]]/.test(char) ? "-" : char)
+    .join("").replace(/[. ]+$/, "");
   if (!name) name = "笔记";
   if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) name = "_" + name;
   return name;

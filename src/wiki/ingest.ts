@@ -1,3 +1,4 @@
+import { asRecord, isRecord } from "../utils/records";
 import { App, Notice, parseYaml, TFile, TFolder, normalizePath } from "obsidian";
 import type { PenseaSettings, IngestResult } from "../types";
 import type { LLMProvider } from "../llm/provider";
@@ -23,7 +24,8 @@ export function processInbox(app: App, settings: PenseaSettings, provider: LLMPr
 }
 
 function fileSegment(text: string) {
-  return text.replace(/[\\/:*?"<>|#[\]^\x00-\x1f]/g, "-").trim().replace(/^[. ]+|[. ]+$/g, "").slice(0, 90);
+  const safe = Array.from(text, char => char.charCodeAt(0) < 32 ? "-" : char).join("");
+  return safe.replace(/[\\/:*?"<>|#[\]^]/g, "-").trim().replace(/^[. ]+|[. ]+$/g, "").slice(0, 90);
 }
 
 function asStrings(input: unknown): string[] {
@@ -53,9 +55,9 @@ async function previousPage(app: App, wiki: string, key: string, sourceName: str
     const text = await app.vault.cachedRead(file);
     const raw = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
     if (!raw || !raw[1].includes(key)) continue;
-    const fm = parseYaml(raw[1]);
+    const fm = asRecord(parseYaml(raw[1]));
     if (fm?.pensea_ingest !== key) continue;
-    const category = fileSegment(String(fm.para_category ?? ""));
+    const category = fileSegment(typeof fm.para_category === "string" ? fm.para_category : "");
     if (!category) throw new Error("已生成的 Wiki 页缺少归位分类，请检查其属性。");
     const target = fm.pensea_ingest_target;
     if (typeof target !== "string" || target.split("/").some(part => !part || part.startsWith(".") || /[\\:]/.test(part)) ||
@@ -114,11 +116,11 @@ async function processInboxFiles(app: App, settings: PenseaSettings, provider: L
         assertIdentity();
         const reply = await provider.chat([{ role: "user", content: "请分析以下笔记内容：\n\n" + readableBody(content) }], SYSTEM_PROMPT);
         const parsed = extractJSON(reply);
-        const category = fileSegment(String(parsed.para_category ?? "")) || "未分类";
+        const category = fileSegment(typeof parsed.para_category === "string" ? parsed.para_category : "") || "未分类";
         const kind = parsed.para_type === "project" || parsed.para_type === "area" ? parsed.para_type : "resource";
-        const title = fileSegment(String(parsed.wikiTitle || file.basename)) || "笔记摘要";
+        const title = fileSegment(typeof parsed.wikiTitle === "string" && parsed.wikiTitle ? parsed.wikiTitle : file.basename) || "笔记摘要";
         const tags = asStrings(parsed.tags), concepts = asStrings(parsed.relatedConcepts);
-        const summary = String(parsed.summary ?? "").trim();
+        const summary = typeof parsed.summary === "string" ? parsed.summary.trim() : "";
         if (!summary) throw new Error("模型返回了空摘要，请重试。");
         const target = destination(settings, kind, category, file.name);
         if (app.vault.getAbstractFileByPath(target)) throw new Error("归位路径已存在：" + target);
@@ -162,11 +164,17 @@ async function processInboxFiles(app: App, settings: PenseaSettings, provider: L
   return result;
 }
 
+function parseObject(text: string): Record<string, unknown> {
+  const value: unknown = JSON.parse(text);
+  if (!isRecord(value)) throw new Error("模型返回的分类格式无效。");
+  return value;
+}
+
 function extractJSON(text: string): Record<string, unknown> {
   // 策略1: 找 ```json ... ``` 代码块
   const codeBlockMatch = text.match(/```(?:json)?\s*\n?([\s\S]*?)```/);
   if (codeBlockMatch) {
-    return JSON.parse(codeBlockMatch[1].trim());
+    return parseObject(codeBlockMatch[1].trim());
   }
 
   // 策略2: 找最外层花括号（按深度匹配，避免嵌套花括号截断）
@@ -179,7 +187,7 @@ function extractJSON(text: string): Record<string, unknown> {
       if (depth === 0) {
         const candidate = text.substring(braceStart, i + 1);
         try {
-          return JSON.parse(candidate);
+          return parseObject(candidate);
         } catch {
           break;
         }
@@ -188,5 +196,5 @@ function extractJSON(text: string): Record<string, unknown> {
   }
 
   // 策略3: 直接当 JSON 解析
-  return JSON.parse(text.trim());
+  return parseObject(text.trim());
 }

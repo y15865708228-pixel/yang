@@ -1,3 +1,4 @@
+globalThis.window = globalThis;
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const path = require("node:path");
@@ -21,7 +22,12 @@ class Element {
   empty() { this.text = ""; this.children = []; }
   appendText(text) { this.text += text; }
   focus() { this.focused = true; }
-  addEventListener(name, cb) { this.handlers[name] = cb; }
+  addEventListener(name, cb) {
+    this.handlers[name] = async event => {
+      cb(event);
+      await new Promise(resolve => setImmediate(resolve));
+    };
+  }
   click() { return this.handlers.click({ preventDefault() {} }); }
   find(tag, text) {
     if (this.tag === tag && (text === undefined || this.text === text)) return this;
@@ -324,7 +330,6 @@ test("侧栏离线搜索保留输入节点、顺序展示最多五项，清除�
   assert.equal(section.find("input"), field);
   assert.equal(field.value, "  青舟团队  ");
   await enter({ isComposing: true });
-  await enter({ keyCode: 229 });
   assert.equal(results.hidden, true);
   await enter();
   assert.equal(results.children.length, 5);
@@ -403,6 +408,7 @@ test("离线搜索等待时可清空或提交新词，旧请求不会恢复已�
   await enter();
   release();
   await previous;
+  await new Promise(resolve => setImmediate(resolve));
   assert.match(results.text, /没有找到/);
   await clear.click();
   assert.equal(results.hidden, true);

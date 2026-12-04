@@ -90,8 +90,20 @@ body {
 }
 
 .pw-dashboard-region {
-  display: contents;
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  min-width: 0;
 }
+
+.pw-dashboard .pw-status-bar[hidden] { display: none; }
+.pw-dashboard .pw-board-icon { width: var(--pw-icon-size); height: var(--pw-icon-size); }
+.pw-icon-10 { --pw-icon-size: 10px; }
+.pw-icon-12 { --pw-icon-size: 12px; }
+.pw-icon-13 { --pw-icon-size: 13px; }
+.pw-icon-14 { --pw-icon-size: 14px; }
+.pw-icon-16 { --pw-icon-size: 16px; }
+.pw-icon-18 { --pw-icon-size: 18px; }
 
 /* ─── Stats Row ─── */
 
@@ -843,6 +855,7 @@ body {
 }
 
 .pw-daily-progress-fill {
+  width: var(--pw-task-progress, 0%);
   height: 100%;
   background: var(--text-muted);
   border-radius: 1px;
@@ -952,7 +965,7 @@ body {
 }
 
 .workspace-leaf-content[data-path*="Daily/"] .cm-header-2 {
-  font-weight: 400 !important;
+  font-weight: 400;
   letter-spacing: 0.06em;
 }
 
@@ -978,11 +991,11 @@ body {
 
 .pw-review-modal .pw-review-progress {
   text-align: center;
-  color: var(--pw-text-secondary);
-  font-size: 0.8em;
+  color: var(--text-muted);
+  font-size: 0.85em;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
 }
 
 .pw-review-modal h3 {
@@ -990,6 +1003,15 @@ body {
   font-size: 1.1em;
   letter-spacing: -0.02em;
 }
+
+.pw-review-stage {
+  display: block;
+  margin-bottom: 16px;
+  color: var(--text-muted);
+  font-size: 0.85em;
+}
+.pw-review-reveal { display: block; margin: 0 auto 16px; }
+.pw-review-skip { display: block; margin: 12px auto 0; }
 
 .pw-review-heading {
   display: flex;
@@ -1040,6 +1062,17 @@ body {
   border: 1px solid var(--pw-border);
   border-top: none;
   animation: pw-card-flip 300ms cubic-bezier(0.25, 0.1, 0.25, 1);
+}
+
+.pw-review-modal .pw-flashcard-face {
+  padding: 16px;
+  margin-bottom: 16px;
+  border-radius: 8px;
+}
+.pw-review-modal .card-front.pw-flashcard-face { background: var(--background-secondary); }
+.pw-review-modal .card-back.pw-flashcard-face {
+  background: var(--background-primary-alt);
+  border-top: 2px solid var(--interactive-accent);
 }
 
 @keyframes pw-card-flip {

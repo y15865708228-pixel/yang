@@ -1,3 +1,4 @@
+import { asRecord } from "../utils/records";
 import type { LLMConfig } from "../types";
 import { apiBase, bearer, isLoopback, parseBase, postJson, sameCredentialScope } from "./transport";
 
@@ -67,15 +68,16 @@ function chunks(text: string, maxBytes: number): string[] {
   return result;
 }
 
-function vectorsInOrder(result: any, count: number, nativeGemini: boolean): unknown[] {
+function vectorsInOrder(result: Record<string, unknown>, count: number, nativeGemini: boolean): unknown[] {
   const rows = nativeGemini ? result.embeddings : result.data;
   if (!Array.isArray(rows) || rows.length !== count) throw new Error("Embedding 返回向量数量与输入不符。");
-  if (nativeGemini) return rows.map(row => row?.values);
+  if (nativeGemini) return rows.map((row: unknown) => asRecord(row).values);
   const ordered: unknown[] = new Array(count);
   const seen = new Set<number>();
-  for (const row of rows) {
-    const position = row?.index ?? (count === 1 ? 0 : undefined);
-    if (!Number.isInteger(position) || position < 0 || position >= count || seen.has(position)) {
+  for (const item of rows) {
+    const row = asRecord(item);
+    const position = row.index ?? (count === 1 ? 0 : undefined);
+    if (typeof position !== "number" || !Number.isInteger(position) || position < 0 || position >= count || seen.has(position)) {
       throw new Error("Embedding 返回的序号缺失、重复或越界。");
     }
     seen.add(position);
@@ -116,7 +118,7 @@ export async function embedTexts(config: LLMConfig, texts: string[], purpose: Em
     const response = await postJson(endpoint, headers, body, "Embedding");
     for (const vector of vectorsInOrder(response, input.length, native)) {
       if (!Array.isArray(vector) || !vector.length || (dimension && dimension !== vector.length)
-          || !vector.every(x => typeof x === "number" && Number.isFinite(x)) || !vector.some(x => x !== 0)) {
+          || !vector.every((x: unknown): x is number => typeof x === "number" && Number.isFinite(x)) || !vector.some(x => x !== 0)) {
         throw new Error("Embedding 返回空向量、无效数值或不一致的维度。");
       }
       dimension = vector.length;
@@ -129,7 +131,7 @@ export async function embedTexts(config: LLMConfig, texts: string[], purpose: Em
     const start = i;
     while (i < pieces.length && pieces[i].source === pieces[start].source) i++;
     if (i === start + 1) { result.push(vectors[start]); continue; }
-    const sum: number[] = new Array(dimension).fill(0);
+    const sum: number[] = new Array<number>(dimension).fill(0);
     let total = 0;
     for (let j = start; j < i; j++) {
       const weight = pieces[j].text.length;
