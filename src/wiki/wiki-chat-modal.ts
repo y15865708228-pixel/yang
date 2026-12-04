@@ -2,7 +2,7 @@ import { App, Modal, Notice } from "obsidian";
 import type { PenseaPlugin } from "../types";
 import type { LLMProvider } from "../llm/provider";
 import { pageCurrent } from "./local-search";
-import { queryWiki, saveQueryAsWiki, wikiAnswerParts, WikiTurn } from "./query";
+import { queryWiki, wikiAnswerText, wikiAnswerParts, WikiTurn } from "./query";
 
 export class WikiChatModal extends Modal {
   private turns: WikiTurn[] = [];
@@ -88,16 +88,22 @@ export class WikiChatModal extends Modal {
       }
     }
     container.createEl("small", { cls: "setting-item-description", text: turn.method });
-    if (!turn.citations.length) return;
-    const save = container.createEl("button", { cls: "mod-muted", text: "保存为 Wiki 页面" });
-    save.addEventListener("click", async () => {
-      save.disabled = true;
+    const copy = container.createEl("button", { cls: "mod-muted", text: "复制回答" });
+    copy.addEventListener("click", async () => {
+      if (copy.disabled) return;
+      let text: string;
+      try { text = wikiAnswerText(this.app, this.plugin.settings, turn); }
+      catch (error) { new Notice(error instanceof Error ? error.message : "复制失败，请重试。"); return; }
+      const clipboard = copy.ownerDocument.defaultView?.navigator.clipboard;
+      if (!clipboard) { new Notice("当前窗口无法使用剪贴板。"); return; }
+      copy.disabled = true;
       try {
-        const path = await saveQueryAsWiki(this.app, this.plugin.settings, turn);
-        save.setText(path ? "已保存" : "同名页面已存在");
-      } catch (error) {
-        new Notice(error instanceof Error ? error.message : "保存失败");
-        save.disabled = false;
+        await clipboard.writeText(text);
+        new Notice("已复制");
+      } catch {
+        new Notice("复制失败，请检查剪贴板权限后重试。");
+      } finally {
+        copy.disabled = false;
       }
     });
   }

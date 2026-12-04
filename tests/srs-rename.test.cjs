@@ -43,6 +43,7 @@ async function openVault(data, notes = []) {
   let stored = structuredClone(data);
   let writes = 0;
   const events = {};
+  const uriHandlers = new Map();
   const plugin = new Plugin();
   plugin.loadData = async () => structuredClone(stored);
   plugin.saveData = async data => { stored = structuredClone(data); writes++; };
@@ -58,9 +59,10 @@ async function openVault(data, notes = []) {
   for (const method of ["register", "registerView", "registerEvent", "addCommand", "addSettingTab", "addRibbonIcon"]) {
     plugin[method] = () => {};
   }
+  plugin.registerObsidianProtocolHandler = (action, handler) => uriHandlers.set(action, handler);
   await plugin.onload();
   return {
-    plugin, stored: () => structuredClone(stored), writes: () => writes,
+    plugin, uriHandlers, stored: () => structuredClone(stored), writes: () => writes,
     queue: async () => buildReviewQueue(app, plugin.settings, await getSRSData(plugin)),
     modify(file) { for (const handler of events.modify) handler(file); },
     rename(file, newPath) {
@@ -70,6 +72,23 @@ async function openVault(data, notes = []) {
     },
   };
 }
+
+test("plugin routes special-character Wiki citations to the existing file without creating a note", async () => {
+  const note = new TFile("Wiki/北岬#标定.md");
+  const { plugin, uriHandlers } = await openVault({ wikiPath: "Wiki" });
+  const opened = [];
+  Object.assign(plugin.app.vault, {
+    getName: () => "验收库",
+    getAbstractFileByPath: path => path === note.path ? note : null,
+  });
+  plugin.app.workspace.getLeaf = () => ({ openFile: file => opened.push(file) });
+  plugin.app.workspace.setActiveLeaf = () => {};
+  const handle = uriHandlers.get("pensea-wiki-source");
+  assert.equal(typeof handle, "function");
+  await handle({ action: "pensea-wiki-source", vault: "验收库", file: note.path });
+  await handle({ action: "pensea-wiki-source", vault: "验收库", file: "Wiki/已删除#笔记.md" });
+  assert.deepEqual(opened, [note]);
+});
 
 function review(filePath, changes = {}) {
   return {

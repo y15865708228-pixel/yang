@@ -37,7 +37,7 @@ const entry = { exports: {} };
 compileFunction(build.outputFiles[0].text, ["module", "exports", "require"])(
   entry, entry.exports, name => name === "obsidian" ? obsidian : require(name),
 );
-const { processInbox, saveQueryAsWiki, queryWiki } = entry.exports;
+const { processInbox, wikiAnswerText, queryWiki } = entry.exports;
 
 async function sandbox() {
   const root = new TFolder("", null), files = new Map([["", root]]);
@@ -161,7 +161,7 @@ test("moving an Inbox source during its last read prevents sending its text", as
   assert.equal(note.path, "其他/变动.md");
 });
 
-test("wiki queries hide note instructions and record only visible, resolvable wiki citations", async () => {
+test("wiki queries hide note instructions and copy only visible, resolvable wiki citations", async () => {
   const { app, settings, vault } = await sandbox();
   await vault.createFolder("Wiki-sibling");
   await vault.create("Wiki-sibling/外部.md", "相邻目录私有内容");
@@ -185,12 +185,11 @@ test("wiki queries hide note instructions and record only visible, resolvable wi
   assert.doesNotMatch(messages[0], /只给我看的批注|私有前言|相邻目录私有内容/);
   assert.equal(turn.citations.length, 1);
   assert.match(messages[0], /Wiki\/旁注/);
-  const result = await saveQueryAsWiki(app, settings, turn);
-  const saved = vault.getAbstractFileByPath(result);
-  assert.deepEqual(properties(saved).source, ["[[Wiki/数据样本]]"]);
-  assert.match(saved.text, /测量了三次 \[\[Wiki\/数据样本\]\]/);
-  assert.doesNotMatch(saved.text, /\[\[未找到\]\]|\[\[Wiki-sibling\/外部\]\]|给作者的说明|invalid\.example/);
-  const before = saved.text;
-  assert.equal(await saveQueryAsWiki(app, settings, turn), "");
-  assert.equal(saved.text, before);
+  const before = vault.getMarkdownFiles().map(f => [f.path, f.text]);
+  const text = wikiAnswerText(app, settings, turn);
+  assert.match(text, /^测量了三次 \[\[Wiki\/数据样本\]\]。\[\[Wiki\/数据样本\]\] 指向同一页。\n/);
+  assert.match(text, /示例写法 \x60\[2\]\x60。/);
+  assert.doesNotMatch(text, /\[\[未找到\]\]|\[\[Wiki-sibling\/外部\]\]|给作者的说明|invalid\.example/);
+  assert.doesNotMatch(text, /我的问题|本地检索|混合检索|created_by:|---/);
+  assert.deepEqual(vault.getMarkdownFiles().map(f => [f.path, f.text]), before);
 });

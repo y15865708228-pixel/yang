@@ -76,7 +76,7 @@ async function appendOnce(app: App, path: string, marker: string, entry: string)
   });
 }
 
-export function isPendingInboxNote(app: App, file: TFile, content: string): boolean {
+function isPendingInboxNote(app: App, file: TFile, content: string): boolean {
   const author = String(app.metadataCache.getFileCache(file)?.frontmatter?.created_by ?? "").toLowerCase();
   return author !== "pensea" && author !== "waves" && !!firstAuthoredParagraph(content);
 }

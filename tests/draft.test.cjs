@@ -70,10 +70,8 @@ async function openBoard() {
   };
   view.contentEl = new Element();
   const opened = [];
-  const explorer = { view: { revealInFolder(folder) { opened.push(folder.path); } } };
   view.app = { vault, metadataCache: { getFileCache: file => file.cache || {} },
-    workspace: { getLeaf: () => ({ openFile: async file => opened.push(file.path) }),
-      getLeavesOfType: type => type === "file-explorer" ? [explorer] : [], revealLeaf: async () => {} } };
+    workspace: { getLeaf: () => ({ openFile: async file => opened.push(file.path) }), getLeavesOfType: () => [] } };
   await view.refresh();
   const field = () => view.contentEl.find("pw-sparks-input-field");
   const type = value => { field().value = value; field().fire("input"); };
@@ -146,33 +144,61 @@ test("a pending save survives refresh, ignores repeated Enter and keeps subseque
   assert.equal(field().value, "下一条草稿");
 });
 
-test("统计卡用按钮直达待处理 Inbox、灵感输入、复习和配置的 Wiki，空 Inbox 定位目录", async () => {
-  const { view, files, opened, field } = await openBoard();
-  const folder = Object.assign(new obsidian.TFolder(), { path: "Inbox", children: [] });
-  files.set("Inbox", folder);
-  for (const [i, content, author] of [[0, "%% 空模板 %%", ""], [1, "自动生成的 Wiki", "waves"], [2, "我需要整理这条访谈", ""]]) {
-    const file = Object.assign(new obsidian.TFile(), { path: "Inbox/" + i + ".md", extension: "md",
-      content, cache: { frontmatter: { created_by: author } }, parent: folder, stat: { ctime: i } });
-    files.set(file.path, file);
-    folder.children.push(file);
-  }
-  const wiki = Object.assign(new obsidian.TFile(), { path: "Knowledge/index.md" });
-  files.set(wiki.path, wiki);
-  let reviewed = 0;
-  view.doReview = async () => { reviewed++; };
+test("顶部统计卡只展示状态，没有导航、焦点或激活操作", async () => {
+  const { view, opened, field } = await openBoard();
   const cards = view.contentEl.find("pw-stats-row").children;
-  assert.equal(cards.length, 4);
-  assert.ok(cards.every(el => el.tag === "button"));
-  for (const card of cards) await card.fire("click");
-  assert.equal(field().focused, true);
-  assert.equal(reviewed, 1);
-  assert.deepEqual(opened, ["Inbox/2.md", wiki.path]);
-  folder.children.pop();
-  await cards[0].fire("click");
-  assert.equal(opened.at(-1), "Inbox");
-  files.delete(wiki.path);
-  await cards[3].fire("click");
-  assert.equal(opened.length, 3);
+  assert.deepEqual(cards.map(el => el.find("label").textContent), ["Inbox", "Sparks", "待复习", "Wiki"]);
+  for (const card of cards) {
+    assert.equal(card.tag, "div");
+    assert.deepEqual(card.attr, {});
+    assert.equal(card.listeners.size, 0);
+    assert.ok(card.find("value"));
+    await card.fire("click");
+  }
+  assert.equal(field().focused, undefined);
+  assert.deepEqual(opened, []);
+});
+
+test("月历年份在春节前后只展示一次年字", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 11, 4, 12).getTime() });
+  const { view } = await openBoard();
+  const year = () => view.contentEl.find("pw-daily-lunar").textContent;
+  assert.equal(year(), "丙午马年");
+  t.mock.timers.setTime(new Date(2027, 0, 15, 12).getTime());
+  await view.refresh();
+  assert.equal(year(), "丙午马年");
+  t.mock.timers.setTime(new Date(2027, 2, 15, 12).getTime());
+  await view.refresh();
+  assert.equal(year(), "丁未羊年");
+});
+
+test("健康检查左键始终离线，只有配置 Chat 后的右键菜单允许启动语义核对", async () => {
+  const { view, plugin } = await openBoard();
+  const action = view.contentEl.find("pw-quick-actions").children[2];
+  const runs = [], menus = [];
+  view.doLint = async (semantic = false) => { runs.push(semantic); };
+  obsidian.Menu = class {
+    addItem(fn) {
+      const item = { setTitle(title) { this.title = title; return this; }, onClick(click) { this.click = click; return this; } };
+      fn(item);
+      this.item = item;
+      return this;
+    }
+    showAtMouseEvent() { menus.push(this.item); }
+  };
+  const context = { preventDefault() { this.handled = true; }, stopPropagation() {} };
+  await action.fire("contextmenu", context);
+  assert.equal(context.handled, undefined);
+  assert.equal(menus.length, 0);
+  await action.fire("click");
+  plugin.llmProvider = {};
+  await action.fire("click");
+  await action.fire("contextmenu", context);
+  assert.equal(context.handled, true);
+  assert.equal(menus[0].title, "AI 核对矛盾与过时表述");
+  assert.deepEqual(runs, [false, false]);
+  await menus[0].click();
+  assert.deepEqual(runs, [false, false, true]);
 });
 
 test("已立项行可打开正确的项目，失效的路径不会创建空白笔记", async () => {
@@ -206,12 +232,12 @@ test("侧栏离线健康检查在零问题时也打开实际报告，保留手�
   assert.match(report.content, /旧报告的人工签注/);
 });
 
-test("顶部待复习卡连续点击不会同时启动两次队列读取", async t => {
+test("复习快捷按钮连续点击不会同时启动两次队列读取", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { view, plugin } = await openBoard();
   let release, reads = 0;
   plugin.readPluginData = () => { reads++; return new Promise(resolve => { release = resolve; }); };
-  const card = view.contentEl.find("pw-stats-row").children[2];
+  const card = view.contentEl.find("pw-quick-actions").children[1];
   const first = card.fire("click");
   await card.fire("click");
   assert.equal(reads, 1);

@@ -13,6 +13,7 @@ import { ReviewModal } from "./srs/review-modal";
 import { PENSEA_ICON_SMALL } from "./utils/plugin-icon";
 import { processInbox } from "./wiki/ingest";
 import { WikiChatModal } from "./wiki/wiki-chat-modal";
+import { openWikiSource, WIKI_SOURCE_ACTION } from "./wiki/source-link";
 import { lintWiki } from "./wiki/lint";
 import { collectWeeklyStats, generateWeeklyReport } from "./weekly/weekly-report";
 import { buildEmbeddingIndex, updateEmbeddingIndex, invalidateEmbeddingWork } from "./wiki/embedding-index";
@@ -131,6 +132,8 @@ export default class PenseaMainPlugin extends Plugin {
     });
 
     // Phase 5: Wiki Query
+    this.registerObsidianProtocolHandler(WIKI_SOURCE_ACTION, params =>
+      openWikiSource(this.app, this.settings, params));
     this.addCommand({
       id: "wiki-ask",
       name: "Wiki: 提问",

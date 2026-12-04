@@ -118,10 +118,10 @@ Pensea: 初始化 Vault 结构
 
 看板中可以直接完成这些操作。
 
-- **顶部统计卡**可分别打开待处理笔记、聚焦灵感输入框、进入复习、打开 Wiki 索引。
+- **顶部统计卡**显示 Inbox 笔记数、灵感数、待复习数和 Wiki 页数。
 - **快捷操作**：处理 Inbox、复习卡片、健康检查、周报、排版整理、续写
 - **灵感看板**：按状态分组显示所有灵感，支持流转和右键菜单
-- **Wiki 知识库**可提问或离线搜索，并列出近期更新与最近一次体检。
+- **Wiki 知识库**可提问或离线搜索。点标题旁的「索引」可打开 Wiki 目录页，下方列出最近更新的三篇笔记。
 - **今日概览**可从月历打开日记，勾选当天任务；点击任务文字可回到日记。
 - **每日宣言**：每日一条易经卦辞
 
@@ -169,8 +169,8 @@ Pensea: 初始化 Vault 结构
 
 - 命令面板 → `Pensea: Wiki: 提问`
 - 在 Sparks 和月历之间的「Wiki 知识库」输入问题并回车。已配置 Chat 时直接提问；离线时显示最相关的 5 篇笔记。
-- 在这一区块还可打开最近更新的页面、查看体检报告，或手动发起 AI 语义核对。
-- 点击回答里的来源链接打开原笔记，可以在当前窗口继续追问，也可以保存带来源链接的问答。
+- 点上方「健康检查」可离线体检并打开报告。配好 Chat 后，右键同一按钮可选择「AI 核对矛盾与过时表述」。最近报告尚有问题时，Wiki 面板会显示可点击的问题数。
+- 点击回答里的来源链接打开原笔记，可以在当前窗口继续追问，也可以点「复制回答」，把正文和来源双链一起复制到剪贴板。文件名含井号等双链保留字符时，会生成由 Pensea 打开原笔记的链接。
 
 ---
 
@@ -272,7 +272,7 @@ Pensea solves one core problem: **open it and know exactly what to do next**.
 
 ### Direction at a glance
 
-The Wiki panel sits between Sparks and the calendar. Press Enter to ask with Chat or search up to five matching pages offline. Open recent notes and health reports from the same panel.
+The Wiki panel sits between Sparks and the calendar. Press Enter to ask with Chat or search up to five matching pages offline. Open the Wiki index from the panel heading or select one of the three most recently updated pages. A positive issue count links to the latest report. Click the Health Check shortcut for an offline check, or right-click it for an AI comparison when Chat is configured.
 
 The sidebar kanban shows everything that needs attention: ideas to process, flashcards to review, inbox items to archive. No thinking required — just work through the list.
 
@@ -350,7 +350,7 @@ The plugin works with your current theme. For the companion theme, search for **
 
 1. **Initialize**: Command palette (`Ctrl/Cmd + P`) → `Pensea: 初始化 Vault 结构`
 2. Run `Pensea: 打开 Sparks 看板` to open the board. Type your first idea in the Sparks field and press Enter. Select **开始使用 ✓** on the welcome card. This works offline.
-3. For Wiki Q&A or writing, choose **DeepSeek** under **Settings → Pensea**, enter its key and select **Test Chat**. Local Chinese full-text search ranks titles, aliases, tags, visible passages and linked pages. Follow up in the same window or save an answer with links to the cited notes.
+3. For Wiki Q&A or writing, choose **DeepSeek** under **Settings → Pensea**, enter its key and select **Test Chat**. Local Chinese full-text search ranks titles, aliases, tags, visible passages and linked pages. Follow up in the same window or copy the answer with wikilinks to the cited notes. For filenames containing reserved characters such as #, Pensea supplies a link that opens the exact file.
 
 Chat presets include DeepSeek, SiliconFlow, Alibaba Model Studio, Zhipu GLM general PaaS, Kimi, Volcengine, MiniMax, Tencent TokenHub, Baidu Qianfan, StepFun, Ollama, LM Studio, OpenAI, Claude and Gemini. Custom compatible endpoints are supported.
 

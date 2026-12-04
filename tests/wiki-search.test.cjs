@@ -36,14 +36,15 @@ class Modal {
   open() { this.app.modal = this; this.onOpen(); }
   close() { this.onClose(); }
 }
-const host = { normalizePath: path.posix.normalize, TFile: class {}, Modal, Notice: class {} };
+const notices = [];
+const host = { normalizePath: path.posix.normalize, TFile: class {}, Modal, Notice: class { constructor(message) { notices.push(message); } } };
 const moduleOut = { exports: {} };
 const bundle = buildSync({ stdin: { resolveDir: path.resolve(__dirname, ".."), contents:
-  'export * from "./src/sparks/wiki-panel"; export * from "./src/wiki/local-search"; export * from "./src/wiki/query"; export * from "./src/wiki/wiki-chat-modal"; export {buildEmbeddingIndex} from "./src/wiki/embedding-index";' },
+  'export * from "./src/sparks/wiki-panel"; export * from "./src/wiki/local-search"; export * from "./src/wiki/query"; export * from "./src/wiki/source-link"; export * from "./src/wiki/wiki-chat-modal"; export {buildEmbeddingIndex} from "./src/wiki/embedding-index";' },
   bundle: true, write: false, platform: "node", format: "cjs", external: ["obsidian"], loader: { ".md": "text" } });
 compileFunction(bundle.outputFiles[0].text, ["module", "exports", "require"])(moduleOut, moduleOut.exports,
   name => name === "obsidian" ? host : require(name));
-const { WikiPanel, queryWiki, searchLocalWiki, invalidateWikiSearchFile, saveQueryAsWiki, WikiChatModal, buildEmbeddingIndex } = moduleOut.exports;
+const { WikiPanel, queryWiki, searchLocalWiki, invalidateWikiSearchFile, wikiAnswerText, WikiChatModal, buildEmbeddingIndex, openWikiSource, WIKI_SOURCE_ACTION } = moduleOut.exports;
 
 function harness(notes, edges = []) {
   const files = new Map(), links = {}, calls = [], opened = [];
@@ -56,7 +57,7 @@ function harness(notes, edges = []) {
   for (const [from, to] of edges) (links[from] ??= {})[to] = 1;
   const app = {
     metadataCache: { getFileCache: f => ({ frontmatter: f.fm }), resolvedLinks: links },
-    vault: { getMarkdownFiles: () => [...files.values()], cachedRead: async f => f.body,
+    vault: { getName: () => "思海 & 试验", getMarkdownFiles: () => [...files.values()], cachedRead: async f => f.body,
       getAbstractFileByPath: p => files.get(p), create: async (name, body) => create({path: name, body}) },
     workspace: { getLeaf: () => ({ openFile: async f => { opened.push(f.path); } }),
       setActiveLeaf(leaf, options) { this.focused = !!leaf && options.focus; } }
@@ -121,7 +122,7 @@ const sample = [
   { path: "Wiki/lint-report.md", body: "禁止外发戊" },
 ];
 
-test("多轮保留同一 assistant 对象，换话题和空证据隔离，保存验证真实路径", async () => {
+test("多轮保留同一 assistant 对象，换话题和空证据隔离，复制验证真实路径", async () => {
   const { app, plugin, provider, settings, files } = harness(sample);
   settings.templatesPath = "Wiki/模板";
   const messages = [], returned = [];
@@ -146,19 +147,56 @@ test("多轮保留同一 assistant 对象，换话题和空证据隔离，保存
     assert.equal(followUp.citations[0].page.path, sample[0].path);
     assert.equal(messages.at(-1)[1], returned[0]);
   }
-  const saved = await saveQueryAsWiki(app, settings, first);
-  const text = files.get(saved).body;
+  const text = wikiAnswerText(app, settings, first);
   assert.ok(text.includes("[[Wiki/手册/铜线]]"));
   assert.ok(!text.includes("[[伪造页面]]"));
   assert.ok(!text.includes("[99]"));
-  assert.equal(await saveQueryAsWiki(app, settings, first), "");
-  await assert.rejects(saveQueryAsWiki(app, settings, { ...first }), /来源/);
+  assert.throws(() => wikiAnswerText(app, settings, { ...first }), /来源/);
   const stale = files.get(sample[0].path);
   stale.body = "## 取样\n铜线先贴黄签。";
   invalidateWikiSearchFile(stale); // Some filesystems preserve mtime on a rapid edit.
-  await assert.rejects(saveQueryAsWiki(app, settings, second), /来源/);
+  assert.throws(() => wikiAnswerText(app, settings, second), /来源/);
   const updated = await queryWiki(app, plugin, provider, "铜线如何取样？");
   assert.match(updated.citations[0].excerpt, /黄签/);
+});
+
+test("复制时半角叹号仍是标点，来源不会变成整页嵌入", async () => {
+  const { app, settings, provider, plugin } = harness(sample.slice(0, 1));
+  provider.chat = async () => "完成![1]";
+  const turn = await queryWiki(app, plugin, provider, "铜线取样");
+  assert.equal(wikiAnswerText(app, settings, turn), "完成! [[Wiki/手册/铜线]]");
+});
+
+test("含井号的引用使用只读 URI 还原准确原文件，不会打开同名笔记或标题", async () => {
+  const path = "Wiki/工艺/铜线#配色 100%.md";
+  const { app, settings, provider, plugin, opened } = harness([
+    {path, body: "铜线取样后贴上蓝签。"}, {path: "Wiki/工艺/铜线.md", body: "## 配色\n介绍另一种工艺。"},
+  ]);
+  provider.chat = async () => "铜线取样 [1]。\n核对蓝签 [1]。";
+  const turn = await queryWiki(app, plugin, provider, "蓝签取样");
+  const uri = "obsidian://" + WIKI_SOURCE_ACTION + "?vault=" + encodeURIComponent(app.vault.getName()) + "&file=" + encodeURIComponent(path);
+  const ref = "[铜线#配色 100%](<" + uri + ">)";
+  assert.equal(wikiAnswerText(app, settings, turn), "铜线取样 " + ref + "。\n核对蓝签 " + ref + "。");
+  const params = Object.fromEntries(new URL(uri).searchParams);
+  await openWikiSource(app, settings, params);
+  assert.deepEqual(opened, [path]);
+  assert.equal(app.workspace.focused, true);
+});
+
+test("只读来源 URI 拒绝跨库、非内容页、模板、越界与不存在的目标，不创建笔记", async () => {
+  const notes = ["Wiki/甲.md", "Wiki-private/甲.md", "Wiki/Templates/模板.md", "Wiki/lint-report.md", "Wiki/index.md",
+    "Wiki/log.md", "Wiki/图.png"].map(path => ({ path, body: "测试" }));
+  const { app, settings, files, opened } = harness(notes);
+  settings.templatesPath = "Wiki/Templates";
+  const vault = app.vault.getName();
+  const before = [...files.keys()];
+  await openWikiSource(app, settings, { vault: "其他库", file: "Wiki/甲.md" });
+  for (const file of [...before.slice(1), "Wiki/丢失.md", "../Wiki/甲.md", "Wiki/../Wiki/甲.md", "Wiki//甲.md", "Wiki/./甲.md",
+    "Wiki\\甲.md", "/Wiki/甲.md", undefined]) {
+    await openWikiSource(app, settings, { vault, file });
+  }
+  assert.deepEqual(opened, []);
+  assert.deepEqual([...files.keys()], before);
 });
 
 test("显式开启向量后融合本地和语义排名，挂起或失败时仍能回到本地", async () => {
@@ -204,7 +242,7 @@ test("本轮已超时后解除索引数据读取阻塞，旧向量服务仍然�
   assert.equal(queries, 0);
 });
 
-test("打开模态后可提问、保存并点击真实引用，窗口关闭后丢弃未完成结果", async () => {
+test("打开模态后可提问、复制并点击真实引用，窗口关闭后丢弃未完成结果", async () => {
   const { app, plugin, provider, opened } = harness(sample.slice(0, 3));
   const modal = new WikiChatModal(app, plugin, provider);
   modal.onOpen();
@@ -213,8 +251,20 @@ test("打开模态后可提问、保存并点击真实引用，窗口关闭后�
     await modal.contentEl.find("button", "发送").click();
   };
   await ask("铜线先做什么？");
-  await modal.contentEl.find("button", "保存为 Wiki 页面").click();
-  assert.ok(modal.contentEl.find("button", "已保存"));
+  assert.equal(modal.contentEl.find("button", "保存为 Wiki 页面"), undefined);
+  const before = app.vault.getMarkdownFiles().map(f => [f.path, f.body]);
+  const copy = modal.contentEl.find("button", "复制回答");
+  const clipboard = { writeText: async () => { throw Error("clipboard denied"); } };
+  copy.ownerDocument = { defaultView: { navigator: { clipboard } } };
+  await copy.click();
+  assert.match(notices.at(-1), /复制失败/);
+  assert.equal(copy.disabled, false);
+  const writes = [];
+  clipboard.writeText = async text => writes.push(text);
+  await copy.click();
+  assert.deepEqual(writes, ["参见本轮资料 [[Wiki/手册/铜线]]"]);
+  assert.equal(notices.at(-1), "已复制");
+  assert.deepEqual(app.vault.getMarkdownFiles().map(f => [f.path, f.body]), before);
   await modal.contentEl.find("a", "铜线").click();
   assert.deepEqual(opened, [sample[0].path]);
   assert.equal(app.workspace.focused, true);
@@ -236,7 +286,7 @@ test("网络往返中证据移动或配置更换会丢弃结果，模型无法�
   provider.chat = async () => "[[不存在的链接]] [55]";
   const empty = await queryWiki(app, plugin, provider, "铜线取样");
   assert.deepEqual(empty.citations, []);
-  await assert.rejects(saveQueryAsWiki(app, settings, empty), /来源/);
+  assert.equal(wikiAnswerText(app, settings, empty), "在当前 Wiki 里没有找到足够的依据。");
   provider.chat = async () => { files.get(sample[0].path).path = "Private/changed.md"; return "[1]"; };
   await assert.rejects(queryWiki(app, plugin, provider, "铜线取样"), /位置/);
   files.delete(sample[0].path);
@@ -250,25 +300,24 @@ function panelHarness() {
   const pages = [...files.values()];
   pages.forEach((f, n) => { f.stat.mtime = n; });
   plugin.llmProvider = null;
-  const checks = [];
   const root = new Element("div");
-  const panel = new WikiPanel(root, app, plugin, async semantic => { checks.push(semantic); });
+  const panel = new WikiPanel(root, app, plugin);
   panel.refresh(pages);
   const section = root.find("section"), field = section.find("input"), clear = section.find("button", "清空");
   const region = cls => section.children.find(c => c.cls === cls);
   const type = value => { field.value = value; field.handlers.input(); };
   const enter = event => field.handlers.keydown({ key: "Enter", preventDefault() {}, ...event });
-  return { panel, section, field, type, enter, clear, region, checks, pages, app, plugin, provider, calls, opened };
+  return { panel, section, field, type, enter, clear, region, pages, app, plugin, provider, calls, opened };
 }
 
 test("侧栏离线搜索保留输入节点、顺序展示最多五项，清除后恢复最近更新入口", async () => {
-  const { app, panel, section, field, type, enter, clear, region, checks, pages, opened } = panelHarness();
+  const { app, panel, section, field, type, enter, clear, region, pages, opened } = panelHarness();
   const recent = region("pw-wiki-recent"), results = region("pw-wiki-results");
   assert.deepEqual(recent.children.filter(e => e.tag === "a").map(e => e.text), ["潮汐-6", "潮汐-5", "潮汐-4"]);
   await recent.children[1].click();
   assert.deepEqual(opened, [pages[6].path]);
-  await section.find("button", "首次体检").click();
-  assert.deepEqual(checks, [false]);
+  assert.equal(section.find("button", "首次体检"), undefined);
+  assert.equal(section.find("span", pages.length + " 页"), undefined);
   assert.equal(section.find("button", "AI 查矛盾"), undefined);
   type("  青舟团队  ");
   panel.refresh(pages);
@@ -285,7 +334,7 @@ test("侧栏离线搜索保留输入节点、顺序展示最多五项，清除�
   const report = await app.vault.create("Wiki/lint-report.md", "---\nissues_count: 2\n---\n");
   panel.refresh(pages);
   await new Promise(resolve => setImmediate(resolve));
-  await section.find("button", "最近体检 · 2 项问题").click();
+  await section.find("button", "上次体检有 2 项问题").click();
   assert.equal(opened.at(-1), report.path);
   await clear.click();
   assert.equal(field.value, "");
@@ -294,6 +343,46 @@ test("侧栏离线搜索保留输入节点、顺序展示最多五项，清除�
   type("不存在的榴莲火锅");
   await enter();
   assert.match(results.text, /没有找到/);
+});
+
+test("标题索引直达当前目录，仅非零报告可点；过期读取不能恢复已清除的提示", async () => {
+  const { app, plugin, panel, pages, region, opened } = panelHarness();
+  const header = region("pw-wiki-header"), issues = region("pw-wiki-issues-row");
+  const indexButton = header.find("button", "索引");
+  assert.ok(header.find("h3", "Wiki 知识库"));
+  await indexButton.click();
+  assert.deepEqual(opened, []);
+  assert.equal(issues.hidden, true);
+  const folder = "资料/知识库";
+  await app.vault.create("Wiki/index.md", "原目录索引");
+  const index = await app.vault.create(folder + "/index.md", "新索引");
+  const report = await app.vault.create(folder + "/lint-report.md", "---\nissues_count: 1\n---\n");
+  plugin.settings.wikiPath = folder;
+  panel.refresh([]);
+  await new Promise(resolve => setImmediate(resolve));
+  await indexButton.click();
+  await issues.find("button", "上次体检有 1 项问题").click();
+  assert.deepEqual(opened, [index.path, report.path]);
+
+  const read = app.vault.cachedRead;
+  let finish;
+  app.vault.cachedRead = () => new Promise(resolve => { finish = resolve; });
+  panel.refresh([]);
+  app.vault.cachedRead = read;
+  for (const text of ["---\nissues_count: 0\n---", "手写段落\nissues_count: 9", "---\nissues_count: 待核对\n---"]) {
+    report.body = text;
+    panel.refresh([]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(issues.hidden, true);
+    assert.equal(issues.children.length, 0);
+  }
+  finish("---\nissues_count: 9\n---");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(issues.children.length, 0);
+  plugin.settings.wikiPath = "Wiki";
+  panel.refresh(pages);
+  await indexButton.click();
+  assert.equal(opened.at(-1), "Wiki/index.md");
 });
 
 test("离线搜索等待时可清空或提交新词，旧请求不会恢复已清除的结果", async () => {
@@ -321,11 +410,10 @@ test("离线搜索等待时可清空或提交新词，旧请求不会恢复已�
 });
 
 test("侧栏随 Chat 配置切换为提问模式，把提交的问题送入真实弹窗一次", async () => {
-  const { app, plugin, panel, pages, field, section, type, enter, region, provider, calls, checks } = panelHarness();
+  const { app, plugin, panel, pages, field, section, type, enter, region, provider, calls } = panelHarness();
   plugin.llmProvider = provider;
   panel.refresh(pages);
-  await section.find("button", "AI 查矛盾").click();
-  assert.deepEqual(checks, [true]);
+  assert.equal(section.find("button", "AI 查矛盾"), undefined);
   type("潮汐-0 记录了什么？");
   await enter();
   await new Promise(resolve => setImmediate(resolve));

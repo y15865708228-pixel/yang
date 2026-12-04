@@ -108,7 +108,6 @@ body {
   align-items: center;
   height: auto;
   min-width: 0;
-  cursor: pointer;
   color: var(--pw-text-primary);
   border: 1px solid var(--pw-border);
   background: var(--pw-surface);
@@ -118,7 +117,6 @@ body {
   box-shadow: var(--pw-shadow);
   position: relative;
   overflow: hidden;
-  transition: transform var(--pw-transition), box-shadow var(--pw-transition);
 }
 
 .pw-stat-card::before {
@@ -135,11 +133,6 @@ body {
 .pw-stat-card:nth-child(2)::before { background: var(--pw-strip-teal); }
 .pw-stat-card:nth-child(3)::before { background: var(--pw-strip-amber); }
 .pw-stat-card:nth-child(4)::before { background: var(--pw-accent); }
-
-.pw-stat-card:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--pw-shadow-md);
-}
 
 .pw-stat-card .value {
   font-size: 1.2em;
@@ -581,13 +574,20 @@ body {
   border-radius: var(--pw-radius-sm);
   background: var(--background-primary);
 }
+.pw-wiki-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
 .pw-wiki-panel .pw-wiki-heading {
-  margin: 0 0 6px;
+  margin: 0;
   font-size: .9em;
   font-weight: 650;
   color: var(--pw-text-primary);
 }
-.pw-wiki-search-row, .pw-wiki-meta {
+.pw-wiki-search-row {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -599,12 +599,6 @@ body {
   font-family: var(--pw-font);
   font-size: .82em;
 }
-.pw-wiki-meta {
-  flex-wrap: wrap;
-  color: var(--pw-text-secondary);
-  font-size: .79em;
-  padding-top: 5px;
-}
 .pw-wiki-results, .pw-wiki-recent {
   display: grid;
   gap: 2px;
@@ -612,11 +606,12 @@ body {
   font-size: .82em;
 }
 .pw-wiki-panel [hidden] { display: none; }
+.pw-wiki-issues-row { margin-top: 5px; }
 .pw-wiki-recent > span { color: var(--pw-text-secondary); }
 .pw-wiki-results:not(:empty), .pw-wiki-recent:not(:empty) {
   margin-top: 5px;
 }
-.pw-wiki-panel :is(.pw-wiki-action, .pw-wiki-link, .pw-wiki-clear),
+.pw-wiki-panel :is(.pw-wiki-index, .pw-wiki-issues, .pw-wiki-link, .pw-wiki-clear),
 .pw-sparks-row .pw-sparks-project, .pw-daily-task .pw-daily-task-text {
   height: auto;
   max-width: 100%;
@@ -631,13 +626,14 @@ body {
   font: inherit;
   padding: 3px 4px;
 }
+.pw-wiki-header .pw-wiki-index, .pw-wiki-issues-row .pw-wiki-issues { font-size: .8em; }
 .pw-wiki-panel .pw-wiki-link, .pw-daily-task .pw-daily-task-text {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.pw-wiki-panel :is(.pw-wiki-action, .pw-wiki-link, .pw-wiki-clear):hover,
+.pw-wiki-panel :is(.pw-wiki-index, .pw-wiki-issues, .pw-wiki-link, .pw-wiki-clear):hover,
 .pw-sparks-row .pw-sparks-project:hover {
   background: var(--pw-hover);
   text-decoration: underline;
@@ -1339,11 +1335,6 @@ body {
   .pw-action-btn:active {
     transform: scale(0.96);
     background: var(--pw-surface-alt);
-  }
-
-  .pw-stat-card:hover {
-    transform: none;
-    box-shadow: var(--pw-shadow);
   }
 
   .pw-sparks-row:hover {

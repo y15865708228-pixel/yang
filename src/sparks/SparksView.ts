@@ -7,7 +7,7 @@ import { ItemView, WorkspaceLeaf, Menu, Notice, TFile, TFolder, normalizePath, M
 import type { Spark, SparkStatus, PenseaSettings, PenseaPlugin } from "../types";
 import { captureNote } from "./flow-notes";
 import { scanSparks, isStale, promoteSpark, updateSparkStatus } from "./spark-engine";
-import { isPendingInboxNote, processInbox } from "../wiki/ingest";
+import { processInbox } from "../wiki/ingest";
 import { lintWiki } from "../wiki/lint";
 import { isWikiContentPage } from "../wiki/wiki-path";
 import { collectWeeklyStats, generateWeeklyReport } from "../weekly/weekly-report";
@@ -39,7 +39,6 @@ export class SparksView extends ItemView {
   private dueReviews = 0;
   private wikiPages: TFile[] = [];
   private wikiPanel?: WikiPanel;
-  private sparkInput?: HTMLInputElement;
   private refreshId = 0;
   private dragSrcPath: string | null = null;
   private statusEl: HTMLElement | null = null;
@@ -74,7 +73,6 @@ export class SparksView extends ItemView {
     this.wikiPanel?.dispose();
     this.wikiPanel = undefined;
     this.boardLayout = undefined;
-    this.sparkInput = undefined;
     this.contentEl.empty();
   }
 
@@ -141,7 +139,7 @@ export class SparksView extends ItemView {
       const summary = this.contentEl.createDiv({ cls: "pw-dashboard-region" });
       const list = this.createSparksBoard(this.contentEl);
       this.wikiPanel?.dispose();
-      this.wikiPanel = new WikiPanel(this.contentEl, this.app, this.plugin, semantic => this.doLint(semantic));
+      this.wikiPanel = new WikiPanel(this.contentEl, this.app, this.plugin);
       const footer = this.contentEl.createDiv({ cls: "pw-dashboard-region" });
       this.boardLayout = { summary, list, footer };
     }
@@ -162,16 +160,25 @@ export class SparksView extends ItemView {
 
     // 统计卡片
     const stats = summary.createDiv({ cls: "pw-stats-row" });
-    this.stat(stats, "pw-inbox", this.inboxCount, "Inbox", () => this.openInbox());
-    this.stat(stats, "pw-spark", this.sparks.length, "Sparks", () => this.sparkInput?.focus());
-    this.stat(stats, "pw-review", this.dueReviews, "待复习", () => this.doReview());
-    this.stat(stats, "pw-wiki", this.wikiPages.length, "Wiki", () => this.openWikiFile("index.md"));
+    this.stat(stats, "pw-inbox", this.inboxCount, "Inbox");
+    this.stat(stats, "pw-spark", this.sparks.length, "Sparks");
+    this.stat(stats, "pw-review", this.dueReviews, "待复习");
+    this.stat(stats, "pw-wiki", this.wikiPages.length, "Wiki");
 
     // 快捷操作
     const actions = summary.createDiv({ cls: "pw-quick-actions" });
     this.actionBtn(actions, "pw-ingest", "处理 Inbox", () => this.doIngest());
     this.actionBtn(actions, "pw-cards", "复习卡片", () => this.doReview());
-    this.actionBtn(actions, "pw-health", "健康检查", () => this.doLint());
+    const health = this.actionBtn(actions, "pw-health", "健康检查", () => this.doLint());
+    health.title = "点击运行离线结构体检；配置 Chat 后可右键进行 AI 核对";
+    health.addEventListener("contextmenu", event => {
+      if (!this.provider || this.busy) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const menu = new Menu();
+      menu.addItem(item => item.setTitle("AI 核对矛盾与过时表述").onClick(() => this.doLint(true)));
+      menu.showAtMouseEvent(event);
+    });
     this.actionBtn(actions, "pw-chart", "周报", () => this.doWeekly());
     this.actionBtn(actions, "pw-format", "整理排版", () => this.doFormat());
     this.actionBtn(actions, "pw-pen", "继续写", () => this.doContinue());
@@ -273,7 +280,7 @@ export class SparksView extends ItemView {
     const header = section.createDiv({ cls: "pw-daily-header" });
     const monthNames = ["一月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月", "十一月", "十二月"];
     header.createSpan({ cls: "pw-daily-month", text: `${monthNames[month]} ${year}` });
-    header.createSpan({ cls: "pw-daily-lunar", text: `${lunar.ganZhi}${lunar.shengXiao}年` });
+    header.createSpan({ cls: "pw-daily-lunar", text: lunar.ganZhi.replace(/年$/, "") + lunar.shengXiao });
 
     // ─── 今日 ───
     const todayRow = section.createDiv({ cls: "pw-daily-today-row" });
@@ -399,7 +406,6 @@ export class SparksView extends ItemView {
       placeholder: "记一个灵感...",
       cls: "pw-sparks-input-field",
     });
-    this.sparkInput = input;
     let saving = false;
     let editCount = 0;
     input.addEventListener("input", () => { editCount++; });
@@ -563,38 +569,6 @@ export class SparksView extends ItemView {
     catch { new Notice("打开笔记失败：" + file.path); }
   }
 
-  private async openWikiFile(name: "index.md" | "lint-report.md") {
-    const path = normalizePath(this.settings.wikiPath + "/" + name);
-    const file = this.app.vault.getAbstractFileByPath(path);
-    if (file instanceof TFile) await this.openExistingFile(file);
-    else new Notice(name === "index.md" ? "Wiki 索引尚未创建：" + path : "还没有体检报告，请先运行健康检查。");
-  }
-
-  private async openInbox() {
-    const root = normalizePath(this.settings.inboxPath);
-    const folder = this.app.vault.getAbstractFileByPath(root);
-    if (!(folder instanceof TFolder)) { new Notice("找不到 Inbox 目录：" + root); return; }
-    const files = folder.children.filter((f): f is TFile => f instanceof TFile && f.extension === "md")
-      .sort((a, b) => a.stat.ctime - b.stat.ctime || a.path.localeCompare(b.path));
-    for (const file of files) {
-      const content = await this.app.vault.cachedRead(file);
-      if (normalizePath(this.settings.inboxPath) !== root) return;
-      if (file.parent === folder && isPendingInboxNote(this.app, file, content)) {
-        await this.openExistingFile(file);
-        return;
-      }
-    }
-    const workspace = this.app.workspace;
-    const explorer = workspace.getLeavesOfType("file-explorer")[0]
-      ?? await workspace.ensureSideLeaf?.("file-explorer", "left");
-    if (explorer) {
-      await workspace.revealLeaf(explorer);
-      const view = explorer.view as typeof explorer.view & { revealInFolder?(entry: TFolder): void };
-      if (view.revealInFolder) { view.revealInFolder(folder); return; }
-    }
-    new Notice("Inbox 暂无待处理的笔记。目录：" + folder.path);
-  }
-
   // ─── 每日宣言 ───
 
   private renderMotivation(parent: HTMLElement) {
@@ -654,8 +628,10 @@ export class SparksView extends ItemView {
     try {
       this.setStatus("🔍 正在扫描 Wiki 页面...");
       const issues = await lintWiki(this.app, this.settings, provider);
-      await this.openWikiFile("lint-report.md");
+      const report = this.app.vault.getAbstractFileByPath(normalizePath(this.settings.wikiPath + "/lint-report.md"));
+      if (!(report instanceof TFile)) throw new Error("找不到本次生成的体检报告，请刷新重试。");
       this.refreshWikiPanel();
+      await this.app.workspace.getLeaf(false).openFile(report);
       this.setStatus("健康检查完成 · " + issues.length + " 项问题", "done");
       setTimeout(() => this.clearStatus(), 3000);
     } catch (e: unknown) {
@@ -764,11 +740,8 @@ export class SparksView extends ItemView {
     return { editor: view.editor, view };
   }
 
-  private stat(parent: HTMLElement, icon: string, value: number, label: string, action: () => void | Promise<void>) {
-    const card = parent.createEl("button", { cls: "pw-stat-card", attr: { "aria-label": label + "，" + value } });
-    card.addEventListener("click", async () => {
-      try { await action(); } catch { new Notice("暂时无法打开 " + label + "，请重试。"); }
-    });
+  private stat(parent: HTMLElement, icon: string, value: number, label: string) {
+    const card = parent.createDiv({ cls: "pw-stat-card" });
     card.createSpan({ cls: "value" }).innerHTML = `${iconHTML(icon, 18)} ${value}`;
     card.createSpan({ cls: "label", text: label });
   }
@@ -789,6 +762,7 @@ export class SparksView extends ItemView {
         btn.removeClass("pw-action-loading");
       }
     });
+    return btn;
   }
 }
 
