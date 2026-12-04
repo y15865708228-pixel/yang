@@ -1,6 +1,7 @@
 import { App, MarkdownView, Modal, Setting, TFile, TFolder, moment, normalizePath } from "obsidian";
 import type { Editor } from "obsidian";
 import type { PenseaSettings } from "../types";
+import { isRecord } from "../utils/records";
 
 import { defaultTemplateNames, factoryState, stockTemplates } from "./template-catalog";
 import type { TemplateName } from "./template-catalog";
@@ -194,12 +195,28 @@ export function hasTemplateSlot(source: string, key: string): boolean {
   return Array.from(source.matchAll(slotPattern)).some(match => (match[1] ?? match[2]) === key);
 }
 
+function isCallable(value: unknown): value is (...args: unknown[]) => unknown {
+  return typeof value === "function";
+}
+
+function formatTemplateDate(date: string, pattern: string): string {
+  const createMoment: unknown = moment;
+  if (isCallable(createMoment)) {
+    const parsed = createMoment(date, "YYYY-MM-DD", true);
+    if (isRecord(parsed) && isCallable(parsed.format)) {
+      const formatted = parsed.format(pattern);
+      if (typeof formatted === "string") return formatted;
+    }
+  }
+  throw new Error("无法使用 Obsidian 的日期格式：" + pattern);
+}
+
 export function renderTemplate(source: string, date: string, values: Record<string, string>): string {
   return source.replace(slotPattern, (original, legacy: string | undefined, slot: string | undefined) => {
     const key = legacy ?? slot!;
     if (key === "date" || key === "date:YYYY-MM-DD") return date;
     if (Object.prototype.hasOwnProperty.call(values, key)) return values[key];
-    if (key.startsWith("date:")) return moment(date, "YYYY-MM-DD", true).format(key.slice(5));
+    if (key.startsWith("date:")) return formatTemplateDate(date, key.slice(5));
     return original;
   });
 }

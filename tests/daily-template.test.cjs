@@ -35,7 +35,7 @@ class Setting {
     build(button); this.content.buttons.push(button); return this;
   }
 }
-const obsidian = { TFile, TFolder, MarkdownView, Modal, Setting, Notice: class {},
+const obsidian = { TFile, TFolder, MarkdownView, Modal, Setting, moment: require("moment"), Notice: class {},
   normalizePath: p => p.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/|\/$/g, "") };
 const built = buildSync({
   loader: { ".md": "text" },
@@ -49,7 +49,7 @@ const built = buildSync({
 const entry = { exports: {} };
 compileFunction(built.outputFiles[0].text, ["module", "exports", "require"])(entry, entry.exports, () => obsidian);
 const { DEFAULT_SETTINGS, stockTemplates, factoryState, installVaultTemplate, installSelectedTemplate, getScaffoldNotePaths, scaffoldVault,
-  moveScaffoldRecords, openDailyNote, fillNewDailyNote, generateDailyTemplate, readVaultTemplate, archiveMonthlyDaily } = entry.exports;
+  moveScaffoldRecords, openDailyNote, fillNewDailyNote, generateDailyTemplate, readVaultTemplate, renderTemplate, archiveMonthlyDaily } = entry.exports;
 const { 日记: DEFAULT_DAILY, 每周回顾: DEFAULT_WEEKLY } = stockTemplates;
 
 function setup() {
@@ -93,6 +93,19 @@ function setup() {
   }
   return { app, settings, vault, workspace, written, opened, files, plugin, note };
 }
+
+test("custom date slots preserve the host Moment locale, literal text and strict calendar parsing", t => {
+  const hostMoment = obsidian.moment;
+  const formatDate = t.mock.method(obsidian, "moment", (...args) => hostMoment(...args).locale("zh-cn"));
+  const date = "2026-12-04";
+  assert.equal(renderTemplate("{{date}} | {{unknown}}", date, {}), "2026-12-04 | {{unknown}}");
+  assert.equal(formatDate.mock.callCount(), 0);
+  const template = "{{date:dddd [Q]Q}} / %% pensea:date:MM[月]DD[日] %%";
+  assert.equal(renderTemplate(template, date, {}), "星期五 Q4 / 12月04日");
+  assert.deepEqual(formatDate.mock.calls.map(call => call.arguments), [
+    [date, "YYYY-MM-DD", true], [date, "YYYY-MM-DD", true],
+  ]);
+});
 
 test("daily creation is confined to truly empty valid dates directly inside the configured folder", async () => {
   const { app, settings, note, written, files } = setup();
