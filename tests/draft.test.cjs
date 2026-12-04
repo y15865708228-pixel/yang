@@ -244,7 +244,10 @@ test("侧栏离线健康检查在零问题时也打开实际报告，保留手�
   files.set(path, report);
   vault.process = async (file, change) => { file.content = change(file.content); };
   const action = view.contentEl.find("pw-quick-actions").children[2];
+  const lint = t.mock.method(view, "doLint");
   await action.fire("click");
+  assert.equal(lint.mock.callCount(), 1);
+  await lint.mock.calls[0].result;
   assert.deepEqual(opened, [path]);
   assert.match(report.content, /issues_count: 0/);
   assert.match(report.content, /旧报告的人工签注/);
