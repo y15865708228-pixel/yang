@@ -48,24 +48,25 @@ async function openVault(data, notes = []) {
   plugin.saveData = async data => { stored = structuredClone(data); writes++; };
   const app = plugin.app = {
     vault: {
-      on(event, fn) { events[event] = fn; },
+      on(event, fn) { (events[event] ??= []).push(fn); },
       getMarkdownFiles: () => notes,
       cachedRead: async file => file.content,
     },
     metadataCache: { getFileCache: () => ({ frontmatter: { stage: "学习" } }) },
-    workspace: { on() {}, onLayoutReady(callback) { callback(); } },
+    workspace: { on() {}, onLayoutReady(callback) { callback(); }, getLeavesOfType: () => [] },
   };
-  for (const method of ["registerView", "registerEvent", "addCommand", "addSettingTab", "addRibbonIcon"]) {
+  for (const method of ["register", "registerView", "registerEvent", "addCommand", "addSettingTab", "addRibbonIcon"]) {
     plugin[method] = () => {};
   }
   await plugin.onload();
   return {
     plugin, stored: () => structuredClone(stored), writes: () => writes,
     queue: async () => buildReviewQueue(app, plugin.settings, await getSRSData(plugin)),
+    modify(file) { for (const handler of events.modify) handler(file); },
     rename(file, newPath) {
       const oldPath = file.path;
       file.path = newPath;
-      events.rename(file, oldPath);
+      for (const handler of events.rename) handler(file, oldPath);
     },
   };
 }
@@ -393,4 +394,58 @@ test("stock concepts only enter review after real text, while explicit modes and
   ]);
   assert.deepEqual(cards.at(-1).reviewData, rated);
   assert.equal(session.writes(), 0);
+});
+
+test("启动后配置 Chat 即可自动命名；模板、人工标题、撤销配置及已改名文件均受保护", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const vault = await openVault({});
+  const { plugin } = vault;
+  const files = new Map(), remote = [], renamed = [];
+  const add = pathName => {
+    const file = new TFile(pathName);
+    Object.assign(file, { extension: "md", parent: { path: path.posix.dirname(pathName) },
+      content: "这是足够长的本地测试材料，用于验证命名行为以及模板路径保护。", stat: {mtime: 1} });
+    files.set(pathName, file);
+    return file;
+  };
+  const eligible = add("Templates-Notes/未命名 1.md");
+  const beforeKey = add("Notes/Untitled.md");
+  const template = add("Templates/日记.md");
+  const nested = add("Templates/In/Untitled.md");
+  const named = add("Notes/草稿.md");
+  plugin.app.vault.getAbstractFileByPath = pathName => files.get(pathName);
+  plugin.app.vault.read = async file => file.content;
+  plugin.app.fileManager = { renameFile: async (file, newPath) => {
+    renamed.push(file.path);
+    files.delete(file.path);
+    file.path = newPath;
+    files.set(newPath, file);
+  } };
+  obsidian.requestUrl = async request => {
+    remote.push(request.url);
+    return { status: 200, json: { choices: [{ message: { content: "测试稿件标题" } }] } };
+  };
+  t.after(() => { delete obsidian.requestUrl; });
+  const tick = async () => { t.mock.timers.tick(10_000); await new Promise(resolve => setImmediate(resolve)); };
+  vault.modify(beforeKey);
+  await tick();
+  assert.equal(remote.length, 0);
+  plugin.settings.llm.apiKey = "fixture";
+  await plugin.saveSettings();
+  [eligible, template, nested, named].forEach(vault.modify);
+  await tick();
+  assert.deepEqual(renamed, ["Templates-Notes/未命名 1.md"]);
+  assert.equal(remote.length, 1);
+  const disabled = add("Notes/Untitled 2.md");
+  vault.modify(disabled);
+  plugin.settings.llm.apiKey = "";
+  await plugin.saveSettings();
+  await tick();
+  assert.equal(remote.length, 1);
+  plugin.settings.llm.apiKey = "fixture";
+  await plugin.saveSettings();
+  vault.modify(disabled);
+  disabled.path = "Notes/人工标题.md";
+  await tick();
+  assert.equal(remote.length, 1);
 });

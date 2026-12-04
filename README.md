@@ -116,11 +116,13 @@ Pensea: 初始化 Vault 结构
 
 在命令面板执行 `Pensea: 打开 Sparks 看板`。在 Sparks 输入框写下第一条灵感并按回车，然后点击欢迎卡上的「开始使用 ✓」。这一步可以离线完成。
 
-看板包含：
-- **统计卡片**：Inbox 数量、灵感总数、待复习卡片、Wiki 页面数
+看板中可以直接完成这些操作。
+
+- **顶部统计卡**可分别打开待处理笔记、聚焦灵感输入框、进入复习、打开 Wiki 索引。
 - **快捷操作**：处理 Inbox、复习卡片、健康检查、周报、排版整理、续写
 - **灵感看板**：按状态分组显示所有灵感，支持流转和右键菜单
-- **今日概览**：月历 + 今日任务进度
+- **Wiki 知识库**可提问或离线搜索，并列出近期更新与最近一次体检。
+- **今日概览**可从月历打开日记，勾选当天任务；点击任务文字可回到日记。
 - **每日宣言**：每日一条易经卦辞
 
 ### 第三步：配置 Chat（可选）
@@ -150,7 +152,7 @@ Pensea: 初始化 Vault 结构
 **灵感孵化完成后：**
 
 - 点灵感右侧的箭头按钮流转到下一阶段
-- 点击「立项」后，项目会建在设置的项目目录里。看板和周报分别统计「已立项」和「已放弃」。旧版记录了立项去向的灵感也会归入「已立项」。
+- 点击「立项」后，项目会建在设置的项目目录里。看板和周报分别统计「已立项」和「已放弃」。旧版记录了立项去向的灵感也会归入「已立项」。点击行尾的「打开项目」即可进入关联项目。
 - 项目与来源灵感互相链接。在项目页可生成会议记录或复盘。选中复盘里的经验，执行「从选区提炼概念卡片」即可在 Inbox 创建带出处的概念卡。之后处理 Inbox，Wiki 页的来源可直接打开归位后的概念卡。
 
 **需要整理笔记时：**
@@ -166,7 +168,8 @@ Pensea: 初始化 Vault 结构
 **想查知识库时：**
 
 - 命令面板 → `Pensea: Wiki: 提问`
-- 在对话框中输入问题，AI 从知识库中检索并回答
+- 在 Sparks 和月历之间的「Wiki 知识库」输入问题并回车。已配置 Chat 时直接提问；离线时显示最相关的 5 篇笔记。
+- 在这一区块还可打开最近更新的页面、查看体检报告，或手动发起 AI 语义核对。
 - 点击回答里的来源链接打开原笔记，可以在当前窗口继续追问，也可以保存带来源链接的问答。
 
 ---
@@ -216,7 +219,7 @@ Pensea 将密钥保存在当前仓库的插件设置中。OpenAI 兼容服务通
 | 排版、续写、选区改写 | 排版发送整篇笔记，续写发送光标前的文字及光标后的字数，润色等选区操作发送选中文字。 |
 | 处理 Inbox | 逐篇发送待归档笔记的正文，过滤 YAML、注释和空占位。 |
 | Wiki 问答、健康检查 | 问答发送问题、入选页面的标题/路径/证据摘录，追问时可带本窗口相关的近期对话。离线结构检查没有网络请求。主动选择 AI 核对时，发送选中的相关页面路径和摘录。 |
-| 智能命名 | 发送笔记正文开头最多 1,000 个字符。插件启动时已配置 AI 的情况下，编辑 `Untitled` 等默认名称的笔记也可能自动触发命名。 |
+| 智能命名 | 发送笔记正文开头最多 1,000 个字符。配置 Chat 后，编辑 `Untitled` 等默认名称的笔记也可能自动触发命名。 |
 | Wiki 向量索引 | 发送每个待索引页面的正文开头最多 800 个字符，正文为空时发送文件名。启用向量后，启动插件、创建、编辑、移动或删除页面会触发增量核对。正文超出摘录长度的内容仍参与本地全文检索。 |
 
 **Q：数据存在哪里？**
@@ -268,6 +271,8 @@ Pensea solves one core problem: **open it and know exactly what to do next**.
 ## Features
 
 ### Direction at a glance
+
+The Wiki panel sits between Sparks and the calendar. Press Enter to ask with Chat or search up to five matching pages offline. Open recent notes and health reports from the same panel.
 
 The sidebar kanban shows everything that needs attention: ideas to process, flashcards to review, inbox items to archive. No thinking required — just work through the list.
 
@@ -374,7 +379,7 @@ Chat and embedding endpoints are independent. A blank embedding key reuses a cha
 | Writing tools | Formatting sends the whole note. Continue writing sends the text before the cursor and the number of characters after it. Selection tools such as polish send the selected text. |
 | Process Inbox | The body of each note, excluding frontmatter, comments and empty placeholders. |
 | Wiki Q&A and health check | Q&A sends the question and selected page titles, paths and passages. Follow-ups can include recent relevant turns. Structural checks run offline. An explicit AI check sends related page paths and excerpts. |
-| Smart naming | Up to the first 1,000 characters of the note body. If AI is configured when the plugin loads, editing a note with a generic name such as `Untitled` can trigger this automatically. |
+| Smart naming | Up to the first 1,000 characters of the note body. Once Chat is configured, editing a note with a generic name such as `Untitled` can trigger this automatically. |
 | Wiki embedding index | Up to the first 800 characters of each indexed page body, or the filename if the excerpt is empty. When enabled, embeddings are reconciled on startup and on file changes. Local full-text retrieval also covers text beyond the excerpt. |
 
 **Q: Does it work on mobile?**

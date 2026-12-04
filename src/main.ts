@@ -30,6 +30,7 @@ export default class PenseaMainPlugin extends Plugin {
   embeddingProvider: LLMProvider | null = null;
   private chatConfig = "";
   private vectorConfig = "";
+  private boardPaths = "";
   private indexReady = false;
   private indexTimer?: ReturnType<typeof setTimeout>;
   private dirtyWikiPages = new Set<string>();
@@ -388,28 +389,35 @@ export default class PenseaMainPlugin extends Plugin {
     });
 
     // 自动智能命名：文件修改时，如果是默认名且有足够内容，自动生成标题
-    const autoTitledFiles = new Set<string>();
-    if (this.llmProvider) {
-      let autoTitleTimer: ReturnType<typeof setTimeout> | null = null;
-      this.registerEvent(this.app.vault.on("modify", (file) => {
-        if (!(file instanceof TFile) || file.extension !== "md") return;
-        if (!isGenericName(file.basename)) return;
-        if (autoTitledFiles.has(file.path)) return;
-        const f = file;
-        if (autoTitleTimer) clearTimeout(autoTitleTimer);
-        autoTitleTimer = setTimeout(async () => {
-          autoTitleTimer = null;
-          if (!this.llmProvider || autoTitledFiles.has(f.path)) return;
-          try {
-            const title = await autoTitleFile(this.app, f, this.llmProvider);
-            if (title) {
-              autoTitledFiles.add(f.path);
-              new Notice(`已自动命名为：${title}`);
-            }
-          } catch {}
-        }, 10_000);
-      }));
-    }
+    const autoTitledFiles = new WeakSet<TFile>();
+    const pendingTitles = new Map<TFile, ReturnType<typeof setTimeout>>();
+    this.register(() => {
+      for (const timer of pendingTitles.values()) clearTimeout(timer);
+      pendingTitles.clear();
+    });
+    this.registerEvent(this.app.vault.on("modify", file => {
+      if (!this.llmProvider || !(file instanceof TFile) || file.extension !== "md" ||
+          !isGenericName(file.basename) || autoTitledFiles.has(file)) return;
+      const provider = this.llmProvider;
+      const path = file.path;
+      const eligible = () => this.llmProvider === provider && file.path === path &&
+        !isWikiFile(path, this.settings.templatesPath) && this.app.vault.getAbstractFileByPath(path) === file;
+      if (!eligible()) return;
+      clearTimeout(pendingTitles.get(file));
+      pendingTitles.set(file, setTimeout(async () => {
+        pendingTitles.delete(file);
+        if (!eligible() || autoTitledFiles.has(file)) return;
+        try {
+          const title = await autoTitleFile(this.app, file, provider, eligible);
+          if (title) {
+            autoTitledFiles.add(file);
+            new Notice("已自动命名为：" + title);
+          }
+        } catch (error) {
+          new Notice("自动命名未完成：" + (error instanceof Error ? error.message : String(error)));
+        }
+      }, 10_000));
+    }));
   }
 
   onunload() {
@@ -493,12 +501,24 @@ export default class PenseaMainPlugin extends Plugin {
   private initLLM() {
     const { embeddingEnabled, embeddingModel, embeddingBaseURL, embeddingApiKey, embeddingProtocol, ...chat } = this.settings.llm;
     const chatConfig = JSON.stringify(chat);
-    if (this.chatConfig !== chatConfig) {
+    const chatChanged = this.chatConfig !== chatConfig;
+    if (chatChanged) {
       this.chatConfig = chatConfig;
       const provider = createChatProvider(this.settings.llm, () => {
         if (this.llmProvider !== provider) throw new Error("Chat 配置已变化，请重新操作。");
       });
       this.llmProvider = provider;
+    }
+    const paths = JSON.stringify([this.settings.wikiPath, this.settings.templatesPath, this.settings.dailyPath,
+      this.settings.inboxPath, this.settings.sparksPath, this.settings.projectsPath]);
+    const pathsChanged = this.boardPaths !== paths;
+    this.boardPaths = paths;
+    if (this.indexReady && (chatChanged || pathsChanged)) {
+      for (const leaf of this.app.workspace.getLeavesOfType(SPARKS_VIEW_TYPE)) {
+        if (!(leaf.view instanceof SparksView)) continue;
+        if (pathsChanged) void leaf.view.refresh().catch(() => new Notice("看板刷新失败，请重新打开看板。"));
+        else leaf.view.refreshWikiPanel();
+      }
     }
     const vectorConfig = JSON.stringify([this.settings.wikiPath, this.settings.templatesPath, embeddingEnabled, embeddingModel,
       embeddingBaseURL, embeddingApiKey, embeddingProtocol, chat.provider, chat.baseURL, chat.apiKey]);

@@ -1,11 +1,13 @@
 import { promptForAISettings } from "../settings";
 import { openDailyNote } from "../daily/daily-note";
+import { completeDashboardTask } from "../daily/dashboard-tasks";
+import { WikiPanel } from "./wiki-panel";
 import { journalTasks } from "../daily/tasks";
-import { ItemView, WorkspaceLeaf, Menu, Notice, TFile, normalizePath, MarkdownView } from "obsidian";
+import { ItemView, WorkspaceLeaf, Menu, Notice, TFile, TFolder, normalizePath, MarkdownView } from "obsidian";
 import type { Spark, SparkStatus, PenseaSettings, PenseaPlugin } from "../types";
 import { captureNote } from "./flow-notes";
 import { scanSparks, isStale, promoteSpark, updateSparkStatus } from "./spark-engine";
-import { processInbox } from "../wiki/ingest";
+import { isPendingInboxNote, processInbox } from "../wiki/ingest";
 import { lintWiki } from "../wiki/lint";
 import { isWikiContentPage } from "../wiki/wiki-path";
 import { collectWeeklyStats, generateWeeklyReport } from "../weekly/weekly-report";
@@ -35,7 +37,10 @@ export class SparksView extends ItemView {
   private sparks: Spark[] = [];
   private inboxCount = 0;
   private dueReviews = 0;
-  private wikiTotal = 0;
+  private wikiPages: TFile[] = [];
+  private wikiPanel?: WikiPanel;
+  private sparkInput?: HTMLInputElement;
+  private refreshId = 0;
   private dragSrcPath: string | null = null;
   private statusEl: HTMLElement | null = null;
   private statusText = "";
@@ -55,37 +60,49 @@ export class SparksView extends ItemView {
   getIcon(): string { return "sparkles"; }
 
   async onOpen() {
-    await this.refresh();
     this.registerEvent(this.app.vault.on("modify", () => this.debouncedRefresh()));
     this.registerEvent(this.app.vault.on("create", () => this.debouncedRefresh()));
     this.registerEvent(this.app.vault.on("delete", () => this.debouncedRefresh()));
     this.registerEvent(this.app.vault.on("rename", () => this.debouncedRefresh()));
+    this.registerEvent(this.app.metadataCache.on("changed", () => this.debouncedRefresh()));
+    await this.refresh();
+  }
+
+  async onClose() {
+    this.refreshId++;
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.wikiPanel?.dispose();
+    this.wikiPanel = undefined;
+    this.boardLayout = undefined;
+    this.sparkInput = undefined;
+    this.contentEl.empty();
   }
 
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private debouncedRefresh() {
-    if (this.busy) return;
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     this.refreshTimer = setTimeout(() => this.refresh(), 500);
   }
 
   async refresh() {
-    this.sparks = await scanSparks(this.app, this.settings);
-    const inboxFolder = this.app.vault.getAbstractFileByPath(this.settings.inboxPath);
-    this.inboxCount = 0;
-    if (inboxFolder && (inboxFolder as any).children) {
-      for (const c of (inboxFolder as any).children) {
-        if (c.extension === "md") this.inboxCount++;
-      }
-    }
+    const id = ++this.refreshId;
+    const sparks = await scanSparks(this.app, this.settings);
+    const folder = this.app.vault.getAbstractFileByPath(this.settings.inboxPath);
+    const inboxCount = folder instanceof TFolder
+      ? folder.children.filter(file => file instanceof TFile && file.extension === "md").length : 0;
+    let dueReviews = 0;
     try {
       const srsData = await getSRSData(this.plugin);
       const queue = await buildReviewQueue(this.app, this.settings, srsData);
-      this.dueReviews = queue.length;
-    } catch { this.dueReviews = 0; }
-    this.wikiTotal = this.app.vault.getMarkdownFiles().filter(
-      (f) => isWikiContentPage(f.path, this.settings.wikiPath, this.settings.templatesPath)
-    ).length;
+      dueReviews = queue.length;
+    } catch { /* The rest of the dashboard remains available. */ }
+    if (id !== this.refreshId) return;
+    this.sparks = sparks;
+    this.inboxCount = inboxCount;
+    this.dueReviews = dueReviews;
+    this.wikiPages = this.app.vault.getMarkdownFiles().filter(
+      f => isWikiContentPage(f.path, this.settings.wikiPath, this.settings.templatesPath)
+    );
     this.render();
   }
 
@@ -123,6 +140,8 @@ export class SparksView extends ItemView {
       this.contentEl.addClass("pw-dashboard");
       const summary = this.contentEl.createDiv({ cls: "pw-dashboard-region" });
       const list = this.createSparksBoard(this.contentEl);
+      this.wikiPanel?.dispose();
+      this.wikiPanel = new WikiPanel(this.contentEl, this.app, this.plugin, semantic => this.doLint(semantic));
       const footer = this.contentEl.createDiv({ cls: "pw-dashboard-region" });
       this.boardLayout = { summary, list, footer };
     }
@@ -143,10 +162,10 @@ export class SparksView extends ItemView {
 
     // 统计卡片
     const stats = summary.createDiv({ cls: "pw-stats-row" });
-    this.stat(stats, "pw-inbox", this.inboxCount, "Inbox");
-    this.stat(stats, "pw-spark", this.sparks.length, "Sparks");
-    this.stat(stats, "pw-review", this.dueReviews, "待复习");
-    this.stat(stats, "pw-wiki", this.wikiTotal, "Wiki");
+    this.stat(stats, "pw-inbox", this.inboxCount, "Inbox", () => this.openInbox());
+    this.stat(stats, "pw-spark", this.sparks.length, "Sparks", () => this.sparkInput?.focus());
+    this.stat(stats, "pw-review", this.dueReviews, "待复习", () => this.doReview());
+    this.stat(stats, "pw-wiki", this.wikiPages.length, "Wiki", () => this.openWikiFile("index.md"));
 
     // 快捷操作
     const actions = summary.createDiv({ cls: "pw-quick-actions" });
@@ -176,9 +195,10 @@ export class SparksView extends ItemView {
 
     // ─── Sparks 看板 ───
     this.renderSparkList(list);
+    this.refreshWikiPanel();
 
     // ─── 今日概览（固定底部）───
-    this.renderDailyOverview(footer);
+    void this.renderDailyOverview(footer).catch(() => new Notice("今日任务未能读取，请重新打开看板。"));
 
     // ─── 每日宣言 ───
     this.renderMotivation(footer);
@@ -312,7 +332,7 @@ export class SparksView extends ItemView {
 
     if (dailyFile && dailyFile instanceof TFile) {
       const content = await this.app.vault.cachedRead(dailyFile);
-      const tasks = this.extractTasks(content);
+      const tasks = journalTasks(content);
       if (tasks.length > 0) {
         const done = tasks.filter((t) => t.done).length;
 
@@ -328,9 +348,22 @@ export class SparksView extends ItemView {
         const pending = tasks.filter((t) => !t.done).slice(0, 5);
         for (const task of pending) {
           const row = taskList.createDiv({ cls: "pw-daily-task" });
-          row.textContent = `☐ ${task.text}`;
-          row.addEventListener("click", () => {
-            this.app.workspace.openLinkText(dailyPath, "", false);
+          const checkbox = row.createEl("input", { cls: "pw-daily-task-check", type: "checkbox",
+            attr: { "aria-label": "完成任务：" + task.text } });
+          const text = row.createEl("button", { cls: "pw-daily-task-text", text: task.text });
+          text.addEventListener("click", () => this.openExistingFile(dailyFile));
+          checkbox.addEventListener("change", async () => {
+            if (!checkbox.checked || checkbox.disabled) return;
+            checkbox.disabled = true;
+            try {
+              await completeDashboardTask(this.app, this.settings, dailyFile, content, task);
+            } catch (error) {
+              checkbox.checked = false;
+              new Notice(error instanceof Error ? error.message : "任务未更新，请重试。");
+            } finally {
+              checkbox.disabled = false;
+              await this.refresh();
+            }
           });
         }
         if (pending.length === 0 && done > 0) {
@@ -366,6 +399,7 @@ export class SparksView extends ItemView {
       placeholder: "记一个灵感...",
       cls: "pw-sparks-input-field",
     });
+    this.sparkInput = input;
     let saving = false;
     let editCount = 0;
     input.addEventListener("input", () => { editCount++; });
@@ -453,6 +487,16 @@ export class SparksView extends ItemView {
             await this.promoteSparkToProject(spark);
             await this.refresh();
           });
+        } else if (spark.status === "📋已立项" && spark.projectPath) {
+          const project = this.app.vault.getAbstractFileByPath(spark.projectPath);
+          if (project instanceof TFile) {
+            const button = row.createEl("button", { cls: "pw-sparks-project", text: "打开项目",
+              attr: { "aria-label": "打开关联项目：" + project.basename, title: project.path } });
+            button.addEventListener("click", event => {
+              event.stopPropagation();
+              void this.openExistingFile(project);
+            });
+          }
         }
 
         // 右键菜单（桌面）和长按菜单（移动端）
@@ -506,8 +550,49 @@ export class SparksView extends ItemView {
     }
   }
 
-  private extractTasks(content: string): { text: string; done: boolean }[] {
-    return journalTasks(content);
+  refreshWikiPanel() {
+    this.wikiPanel?.refresh(this.wikiPages);
+  }
+
+  private async openExistingFile(file: TFile) {
+    if (this.app.vault.getAbstractFileByPath(file.path) !== file) {
+      new Notice("这篇笔记已移动或删除，请刷新看板。");
+      return;
+    }
+    try { await this.app.workspace.getLeaf(false).openFile(file); }
+    catch { new Notice("打开笔记失败：" + file.path); }
+  }
+
+  private async openWikiFile(name: "index.md" | "lint-report.md") {
+    const path = normalizePath(this.settings.wikiPath + "/" + name);
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (file instanceof TFile) await this.openExistingFile(file);
+    else new Notice(name === "index.md" ? "Wiki 索引尚未创建：" + path : "还没有体检报告，请先运行健康检查。");
+  }
+
+  private async openInbox() {
+    const root = normalizePath(this.settings.inboxPath);
+    const folder = this.app.vault.getAbstractFileByPath(root);
+    if (!(folder instanceof TFolder)) { new Notice("找不到 Inbox 目录：" + root); return; }
+    const files = folder.children.filter((f): f is TFile => f instanceof TFile && f.extension === "md")
+      .sort((a, b) => a.stat.ctime - b.stat.ctime || a.path.localeCompare(b.path));
+    for (const file of files) {
+      const content = await this.app.vault.cachedRead(file);
+      if (normalizePath(this.settings.inboxPath) !== root) return;
+      if (file.parent === folder && isPendingInboxNote(this.app, file, content)) {
+        await this.openExistingFile(file);
+        return;
+      }
+    }
+    const workspace = this.app.workspace;
+    const explorer = workspace.getLeavesOfType("file-explorer")[0]
+      ?? await workspace.ensureSideLeaf?.("file-explorer", "left");
+    if (explorer) {
+      await workspace.revealLeaf(explorer);
+      const view = explorer.view as typeof explorer.view & { revealInFolder?(entry: TFolder): void };
+      if (view.revealInFolder) { view.revealInFolder(folder); return; }
+    }
+    new Notice("Inbox 暂无待处理的笔记。目录：" + folder.path);
   }
 
   // ─── 每日宣言 ───
@@ -540,6 +625,7 @@ export class SparksView extends ItemView {
   }
 
   private async doReview() {
+    if (this.busy) return;
     this.busy = true;
     try {
       this.setStatus("📚 正在加载复习队列...");
@@ -560,12 +646,17 @@ export class SparksView extends ItemView {
     }
   }
 
-  private async doLint() {
+  private async doLint(semantic = false) {
+    if (this.busy) return;
+    const provider = semantic ? this.provider : null;
+    if (semantic && !provider) { promptForAISettings(this.app); return; }
     this.busy = true;
     try {
       this.setStatus("🔍 正在扫描 Wiki 页面...");
-      await lintWiki(this.app, this.settings);
-      this.setStatus("✅ 健康检查完成，详见 lint-report.md", "done");
+      const issues = await lintWiki(this.app, this.settings, provider);
+      await this.openWikiFile("lint-report.md");
+      this.refreshWikiPanel();
+      this.setStatus("健康检查完成 · " + issues.length + " 项问题", "done");
       setTimeout(() => this.clearStatus(), 3000);
     } catch (e: unknown) {
       this.setStatus(`❌ ${(e instanceof Error ? e.message : String(e)).substring(0, 80)}`, "error");
@@ -673,10 +764,13 @@ export class SparksView extends ItemView {
     return { editor: view.editor, view };
   }
 
-  private stat(parent: HTMLElement, icon: string, value: number, label: string) {
-    const card = parent.createDiv({ cls: "pw-stat-card" });
-    card.createDiv({ cls: "value" }).innerHTML = `${iconHTML(icon, 18)} ${value}`;
-    card.createDiv({ cls: "label", text: label });
+  private stat(parent: HTMLElement, icon: string, value: number, label: string, action: () => void | Promise<void>) {
+    const card = parent.createEl("button", { cls: "pw-stat-card", attr: { "aria-label": label + "，" + value } });
+    card.addEventListener("click", async () => {
+      try { await action(); } catch { new Notice("暂时无法打开 " + label + "，请重试。"); }
+    });
+    card.createSpan({ cls: "value" }).innerHTML = `${iconHTML(icon, 18)} ${value}`;
+    card.createSpan({ cls: "label", text: label });
   }
 
   private actionBtn(parent: HTMLElement, icon: string, text: string, onClick: () => Promise<void>) {

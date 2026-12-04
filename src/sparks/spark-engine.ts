@@ -1,5 +1,5 @@
 import { App, TFile, TFolder, normalizePath, parseYaml } from "obsidian";
-import { addNoteLinks, hasNoteLink, noteProperties } from "../init/note-properties";
+import { addNoteLinks, hasNoteLink, noteProperties, resolveNoteLink } from "../init/note-properties";
 import { ensureFolder, hasEditorConflict } from "../init/templates";
 import { createRelated, flowName, relatedAreas } from "./flow-notes";
 import type { PenseaSettings, Spark, SparkStatus } from "../types";
@@ -32,7 +32,10 @@ export async function scanSparks(app: App, settings: PenseaSettings): Promise<Sp
   const files = recursivelyGetMarkdownFiles(folder);
   const today = localDate(new Date());
 
+  const templates = normalizePath(settings.templatesPath) + "/";
+  let findProject: ReturnType<typeof projectLookup> | undefined;
   for (const file of files) {
+    if (file.path.startsWith(templates)) continue;
     let fm: Record<string, any> | null = null;
     const cache = app.metadataCache.getFileCache(file);
     if (cache?.frontmatter?.spark_status) {
@@ -58,6 +61,7 @@ export async function scanSparks(app: App, settings: PenseaSettings): Promise<Sp
     if (fileModified && file.stat.mtime > file.stat.ctime && fileModified > updated) updated = fileModified;
     const staleDays = Math.max(0, (Date.parse(today) - Date.parse(updated)) / 86_400_000);
 
+    if (status === "📋已立项") findProject ??= projectLookup(app, settings);
     sparks.push({
       filePath: file.path,
       title: typeof fm.title === "string" ? fm.title : file.basename,
@@ -65,6 +69,7 @@ export async function scanSparks(app: App, settings: PenseaSettings): Promise<Sp
       source: displayRelation(fm.source),
       area: displayRelation(fm.area),
       project: displayRelation(fm.project),
+      projectPath: status === "📋已立项" ? findProject?.(file, fm)?.path : undefined,
       created,
       updated,
       staleDays,
@@ -72,6 +77,61 @@ export async function scanSparks(app: App, settings: PenseaSettings): Promise<Sp
   }
 
   return sparks;
+}
+
+function stringLinks(value: unknown): string[] {
+  return (Array.isArray(value) ? value : [value]).filter((link): link is string => typeof link === "string" && !!link.trim());
+}
+
+function projectLookup(app: App, settings: PenseaSettings) {
+  const projects = normalizePath(settings.projectsPath) + "/";
+  const templates = normalizePath(settings.templatesPath) + "/";
+  const files = app.vault.getMarkdownFiles();
+  const byBasename = new Map<string, TFile[]>();
+  for (const file of files) {
+    const namesakes = byBasename.get(file.basename);
+    if (namesakes) namesakes.push(file);
+    else byBasename.set(file.basename, [file]);
+  }
+  const reverse = new Map<TFile, Set<TFile>>();
+  const projectFiles = new Set<TFile>();
+  const unclaimed = new Set<TFile>();
+  for (const candidate of files) {
+    if (candidate.path.startsWith(templates)) continue;
+    const fm = app.metadataCache.getFileCache(candidate)?.frontmatter;
+    const type = fm?.type;
+    const isProject = type === "项目计划" || type === "项目" || type === "project" || (!type && candidate.path.startsWith(projects));
+    if (!isProject) continue;
+    projectFiles.add(candidate);
+    // 0.1.5 recorded the spark path as a plain string; 0.1.6+ projects link it from source.
+    const legacy = stringLinks(fm?.pensea_spark);
+    const origins = legacy.length ? legacy : stringLinks(fm?.source);
+    if (!origins.length) unclaimed.add(candidate);
+    for (const raw of origins) {
+      const origin = resolveNoteLink(app, raw, candidate.path, byBasename);
+      if (!origin || origin === candidate) continue;
+      const matches = reverse.get(origin);
+      if (matches) matches.add(candidate);
+      else reverse.set(origin, new Set([candidate]));
+    }
+  }
+
+  return (spark: TFile, fields: Record<string, unknown>): TFile | undefined => {
+    const matches = reverse.get(spark);
+    if (matches) return matches.size === 1 ? [...matches][0] : undefined;
+    const linked = new Set<TFile>();
+    for (const raw of stringLinks(fields.project)) {
+      const target = resolveNoteLink(app, raw, spark.path, byBasename);
+      if (target && target !== spark && projectFiles.has(target)) linked.add(target);
+    }
+    if (linked.size) return linked.size === 1 ? [...linked][0] : undefined;
+
+    // Only the older abandoned-state migration has no authoritative backlink.
+    if (fields.spark_status === "❌已放弃" && typeof fields.promoted_to === "string") {
+      const target = resolveNoteLink(app, fields.promoted_to, spark.path, byBasename);
+      if (target && target !== spark && unclaimed.has(target)) return target;
+    }
+  };
 }
 
 function displayRelation(value: unknown): string {

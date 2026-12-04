@@ -8,7 +8,8 @@ export class WikiChatModal extends Modal {
   private turns: WikiTurn[] = [];
   private session = 0;
 
-  constructor(app: App, private plugin: PenseaPlugin, private provider: LLMProvider) { super(app); }
+  constructor(app: App, private plugin: PenseaPlugin, private provider: LLMProvider,
+      private initialQuestion = "") { super(app); }
 
   onOpen() {
     const session = ++this.session;
@@ -52,6 +53,11 @@ export class WikiChatModal extends Modal {
       if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); void submit(); }
     });
     input.focus();
+    if (this.initialQuestion) {
+      input.value = this.initialQuestion;
+      this.initialQuestion = "";
+      void submit();
+    }
   }
 
   private showAnswer(container: HTMLElement, turn: WikiTurn) {
@@ -67,8 +73,10 @@ export class WikiChatModal extends Modal {
             return;
           }
           try {
-            await this.app.workspace.getLeaf(false).openFile(source.page.file);
+            const leaf = this.app.workspace.getLeaf(false);
+            await leaf.openFile(source.page.file);
             this.close();
+            this.app.workspace.setActiveLeaf(leaf, { focus: true });
           } catch { new Notice("打开来源失败，请重试。"); }
         });
       } else {

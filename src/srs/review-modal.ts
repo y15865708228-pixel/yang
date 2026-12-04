@@ -1,4 +1,4 @@
-import { App, Modal } from "obsidian";
+import { App, Modal, Notice } from "obsidian";
 import type { ReviewCard, PenseaPlugin } from "../types";
 import { applyReview } from "./review-scheduler";
 import { previewInterval, formatInterval } from "./sm2";
@@ -42,35 +42,57 @@ export class ReviewModal extends Modal {
     progress.textContent = `${this.currentIdx + 1} / ${this.cards.length}`;
 
     // 标题
-    contentEl.createEl("h3", { text: card.title });
+    const heading = contentEl.createDiv({ cls: "pw-review-heading" });
+    heading.createEl("h3", { text: card.title });
+    const sourceButton = heading.createEl("button", { text: "打开原笔记", cls: "pw-review-source" });
+    sourceButton.addEventListener("click", async () => {
+      if (this.app.vault.getAbstractFileByPath(card.file.path) !== card.file) {
+        new Notice("原笔记已移除，请重新打开复习队列。");
+        return;
+      }
+      try {
+        const leaf = this.app.workspace.getLeaf(false);
+        await leaf.openFile(card.file);
+        this.close();
+        this.app.workspace.setActiveLeaf(leaf, { focus: true });
+      } catch { new Notice("打开原笔记失败，请重试。"); }
+    });
     const stageEl = contentEl.createEl("span", {
       cls: "pw-review-stage",
       text: `复习方式 · ${card.stage}`,
     });
     stageEl.style.cssText = "color:var(--text-muted);font-size:0.85em;margin-bottom:16px;display:block;";
 
+    const study = contentEl.createDiv();
     if (card.cardType === "flashcard") {
       // ─── 闪卡模式：先看正面，翻转看背面 ───
-      const front = contentEl.createDiv({ cls: "card-front" });
+      const front = study.createDiv({ cls: "card-front" });
       front.style.cssText = "padding:16px;background:var(--background-secondary);border-radius:8px;margin-bottom:16px;white-space:pre-wrap;";
       front.textContent = card.frontContent;
 
-      const revealBtn = contentEl.createEl("button", { text: "显示答案", cls: "mod-cta" });
+      const revealBtn = study.createEl("button", { text: "显示答案", cls: "mod-cta" });
       revealBtn.style.cssText = "display:block;margin:0 auto 16px;";
       revealBtn.addEventListener("click", () => {
         revealBtn.remove();
         // 显示背面
-        const back = contentEl.createDiv({ cls: "card-back" });
+        const back = study.createDiv({ cls: "card-back" });
         back.style.cssText = "padding:16px;background:var(--background-primary-alt);border-radius:8px;margin-bottom:16px;border-top:2px solid var(--interactive-accent);white-space:pre-wrap;";
         back.textContent = card.backContent || "";
         // 显示评分按钮
-        this.showRatingButtons(contentEl, card);
+        this.showRatingButtons(study, card);
       });
     } else {
-      // ─── 文件模式：直接显示内容 + 评分 ───
-      const front = contentEl.createDiv({ cls: "card-front" });
-      front.textContent = card.frontContent || "（无内容）";
-      this.showRatingButtons(contentEl, card);
+      const showNote = () => {
+        study.empty();
+        study.createDiv({ cls: "card-front", text: card.frontContent || "（无内容）" });
+        this.showRatingButtons(study, card);
+      };
+      if (card.stage === "费曼") {
+        study.createEl("p", { cls: "pw-review-prompt", text: "先试着用自己的话讲一遍" });
+        study.createEl("button", { text: "展开原文核对", cls: "mod-cta" }).addEventListener("click", showNote);
+      } else {
+        showNote();
+      }
     }
 
     // 跳过按钮

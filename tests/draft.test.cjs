@@ -27,11 +27,17 @@ class Element {
   listeners = new Map();
   value = "";
   constructor(cls) { this.cls = cls; }
+  focus() { this.focused = true; }
   addClass() {}
+  removeClass() {}
+  setText(text) { this.textContent = text; }
   empty() { this.children = []; }
   createEl(tag, options) {
     const child = new Element(options?.cls);
     child.parentElement = this;
+    child.tag = tag;
+    child.textContent = options?.text;
+    child.attr = options?.attr ?? {};
     this.children.push(child);
     return child;
   }
@@ -50,24 +56,29 @@ class Element {
 
 async function openBoard() {
   const files = new Map();
-  const plugin = { settings: { sparksPath: "Sparks", dailyPath: "Daily", onboardingCompleted: true }, readPluginData: async () => ({}) };
+  const plugin = { settings: { sparksPath: "Sparks", dailyPath: "Daily", onboardingCompleted: true, wikiPath: "Knowledge", inboxPath: "Inbox", templatesPath: "Templates" }, readPluginData: async () => ({}) };
   const view = new SparksView({}, plugin);
   const sparkTemplate = Object.assign(new obsidian.TFile(), { path: "Templates/灵感卡片.md", content: "---\ntype: 灵感卡片\n---\n\n## 想法\n%% pensea:捕获内容 %%" });
   const sparksFolder = new obsidian.TFolder();
   sparksFolder.children = [];
   const vault = {
+    cachedRead: async file => file.content,
     getAbstractFileByPath: name => name === "Templates/灵感卡片.md" ? sparkTemplate : name === "Sparks" ? sparksFolder : files.get(name),
     read: async file => file.content,
     getMarkdownFiles: () => [],
     async create(name, body) { files.set(name, body); return Object.assign(new obsidian.TFile(), { path: name, basename: path.posix.basename(name, ".md") }); },
   };
   view.contentEl = new Element();
-  view.app = { vault };
+  const opened = [];
+  const explorer = { view: { revealInFolder(folder) { opened.push(folder.path); } } };
+  view.app = { vault, metadataCache: { getFileCache: file => file.cache || {} },
+    workspace: { getLeaf: () => ({ openFile: async file => opened.push(file.path) }),
+      getLeavesOfType: type => type === "file-explorer" ? [explorer] : [], revealLeaf: async () => {} } };
   await view.refresh();
   const field = () => view.contentEl.find("pw-sparks-input-field");
   const type = value => { field().value = value; field().fire("input"); };
   const enter = (event = {}) => field().fire("keydown", { key: "Enter", preventDefault() {}, ...event });
-  return { view, files, vault, field, type, enter };
+  return { view, files, vault, field, type, enter, opened, plugin };
 }
 
 test("refresh updates the board while keeping the same editable draft field", async () => {
@@ -133,4 +144,78 @@ test("a pending save survives refresh, ignores repeated Enter and keeps subseque
   assert.equal(writes, 1);
   assert.ok(files.has("Sparks/先写这个.md"));
   assert.equal(field().value, "下一条草稿");
+});
+
+test("统计卡用按钮直达待处理 Inbox、灵感输入、复习和配置的 Wiki，空 Inbox 定位目录", async () => {
+  const { view, files, opened, field } = await openBoard();
+  const folder = Object.assign(new obsidian.TFolder(), { path: "Inbox", children: [] });
+  files.set("Inbox", folder);
+  for (const [i, content, author] of [[0, "%% 空模板 %%", ""], [1, "自动生成的 Wiki", "waves"], [2, "我需要整理这条访谈", ""]]) {
+    const file = Object.assign(new obsidian.TFile(), { path: "Inbox/" + i + ".md", extension: "md",
+      content, cache: { frontmatter: { created_by: author } }, parent: folder, stat: { ctime: i } });
+    files.set(file.path, file);
+    folder.children.push(file);
+  }
+  const wiki = Object.assign(new obsidian.TFile(), { path: "Knowledge/index.md" });
+  files.set(wiki.path, wiki);
+  let reviewed = 0;
+  view.doReview = async () => { reviewed++; };
+  const cards = view.contentEl.find("pw-stats-row").children;
+  assert.equal(cards.length, 4);
+  assert.ok(cards.every(el => el.tag === "button"));
+  for (const card of cards) await card.fire("click");
+  assert.equal(field().focused, true);
+  assert.equal(reviewed, 1);
+  assert.deepEqual(opened, ["Inbox/2.md", wiki.path]);
+  folder.children.pop();
+  await cards[0].fire("click");
+  assert.equal(opened.at(-1), "Inbox");
+  files.delete(wiki.path);
+  await cards[3].fire("click");
+  assert.equal(opened.length, 3);
+});
+
+test("已立项行可打开正确的项目，失效的路径不会创建空白笔记", async () => {
+  const { view, files, opened } = await openBoard();
+  const project = Object.assign(new obsidian.TFile(), { path: "项目/第一期.md", basename: "第一期" });
+  files.set(project.path, project);
+  view.sparks = [{ status: "📋已立项", filePath: "Sparks/方案.md", projectPath: project.path, staleDays: 0 }];
+  view.render();
+  const button = view.contentEl.find("pw-sparks-project");
+  assert.equal(button.tag, "button");
+  await button.fire("click", {stopPropagation() {}});
+  assert.deepEqual(opened, [project.path]);
+  files.delete(project.path);
+  await button.fire("click", {stopPropagation() {}});
+  view.render();
+  assert.equal(view.contentEl.find("pw-sparks-project"), undefined);
+  assert.equal(opened.length, 1);
+});
+
+test("侧栏离线健康检查在零问题时也打开实际报告，保留手写批注", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { view, vault, files, opened } = await openBoard();
+  const path = "Knowledge/lint-report.md";
+  const report = Object.assign(new obsidian.TFile(), {path, content: "旧报告的人工签注"});
+  files.set(path, report);
+  vault.process = async (file, change) => { file.content = change(file.content); };
+  const action = view.contentEl.find("pw-quick-actions").children[2];
+  await action.fire("click");
+  assert.deepEqual(opened, [path]);
+  assert.match(report.content, /issues_count: 0/);
+  assert.match(report.content, /旧报告的人工签注/);
+});
+
+test("顶部待复习卡连续点击不会同时启动两次队列读取", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { view, plugin } = await openBoard();
+  let release, reads = 0;
+  plugin.readPluginData = () => { reads++; return new Promise(resolve => { release = resolve; }); };
+  const card = view.contentEl.find("pw-stats-row").children[2];
+  const first = card.fire("click");
+  await card.fire("click");
+  assert.equal(reads, 1);
+  release({});
+  await first;
+  assert.equal(view.busy, false);
 });

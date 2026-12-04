@@ -76,6 +76,11 @@ async function appendOnce(app: App, path: string, marker: string, entry: string)
   });
 }
 
+export function isPendingInboxNote(app: App, file: TFile, content: string): boolean {
+  const author = String(app.metadataCache.getFileCache(file)?.frontmatter?.created_by ?? "").toLowerCase();
+  return author !== "pensea" && author !== "waves" && !!firstAuthoredParagraph(content);
+}
+
 async function processInboxFiles(app: App, settings: PenseaSettings, provider: LLMProvider): Promise<IngestResult[]> {
   const result: IngestResult[] = [];
   const inbox = app.vault.getAbstractFileByPath(normalizePath(settings.inboxPath));
@@ -87,7 +92,7 @@ async function processInboxFiles(app: App, settings: PenseaSettings, provider: L
     try {
       const original = file.path;
       const content = await app.vault.read(file);
-      if (["waves", "pensea"].includes(String(app.metadataCache.getFileCache(file)?.frontmatter?.created_by ?? "").toLowerCase()) || !firstAuthoredParagraph(content)) continue;
+      if (!isPendingInboxNote(app, file, content)) continue;
       const assertIdentity = () => {
         provider.assertActive?.();
         if (file.parent !== inbox || app.vault.getAbstractFileByPath(original) !== file ||

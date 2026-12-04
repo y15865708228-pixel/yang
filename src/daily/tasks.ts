@@ -4,6 +4,7 @@ export interface JournalTask {
   text: string;
   done: boolean;
   section: string;
+  line: number;
   index: number;
   origin?: string;
   originSignature?: string;
@@ -61,7 +62,7 @@ export function journalTasks(source: string): JournalTask[] {
     const text = task[2].trim();
     if (text) tasks.push({
       text, done: task[1] !== " ", origin: marker?.[1], originSignature: marker?.[2], index: tasks.length + 1,
-      section: [...headings, label].filter(Boolean).join(" / "),
+      section: [...headings, label].filter(Boolean).join(" / "), line: lineIndex,
     });
   }
   return tasks;

@@ -266,3 +266,44 @@ test("project commands refuse template files and nested templates but accept a s
     assert.deepEqual(fieldsOf(record).project, ["[[My/Templates-old/实际项目]]"]);
   }
 });
+
+test("立项链接按真实目标解析别名、已移动项目和旧 promoted_to，跳过模板及失效关联", async () => {
+  const app = openVault();
+  app.metadataCache.getFileCache = file => ({ frontmatter: fieldsOf(file) });
+  const moved = await app.vault.create("归档区/新计划.md", note({ type: "项目计划" }));
+  const old = await app.vault.create("Work/Projects/历史项目.md", "旧版项目正文");
+  const manual = await app.vault.create("资料/手工关联项目.md", note({ type: "项目计划", source: ["[[访谈资料]]"] }));
+  await app.vault.create("Sparks/手工关联.md", note({ spark_status: "📋已立项", project: ["[[资料/手工关联项目]]"] }));
+  await app.vault.create("Sparks/新灵感.md", note({ spark_status: "📋已立项",
+    project: ["[[已删除]]", "[[归档区/新计划|旧名]]"] }));
+  await app.vault.create("Sparks/旧灵感.md", note({ spark_status: "❌已放弃", promoted_to: old.path }));
+  await app.vault.create("Sparks/模板链接.md", note({ spark_status: "📋已立项", project: ["[[My/Templates/项目计划]]"] }));
+  const paths = Object.fromEntries((await scanSparks(app, settings)).map(s => [s.title, s.projectPath]));
+  assert.deepEqual(paths, { 手工关联: manual.path, 新灵感: moved.path, 旧灵感: old.path, 模板链接: undefined });
+});
+
+test("立项项目改名后使用唯一反向来源，忽略占用旧路径的项目、模板和歧义", async () => {
+  const app = openVault();
+  const add = (name, fm) => app.vault.create(name, note(fm));
+  const spark = (name, relation) => add("Sparks/" + name + ".md", { spark_status: "📋已立项", ...relation });
+  const first = await spark("旧灵感", { promoted_to: "Work/Projects/旧路径" });
+  await spark("新灵感", { project: ["[[Work/Projects/旧路径]]"] });
+  const conflict = await spark("双重来源", { project: ["[[Work/Projects/旧路径]]"] });
+  await spark("原项目已删除", { promoted_to: "Work/Projects/旧路径" });
+  const legacy = await add("Archive/重命名计划.md", { type: "项目计划", pensea_spark: first.path });
+  const modern = await add("My/Templates-old/新版项目.md", { type: "项目计划", source: ["[[新灵感|原文]]"] });
+  await add("My/Templates/嵌套/复制计划.md", { type: "项目计划", pensea_spark: first.path });
+  await add("Archive/冒充.md", { type: "会议记录", source: ["[[新灵感]]"] });
+  await add("Work/Projects/旧路径.md", { type: "项目计划" });
+  await add("Work/Projects/甲.md", { type: "项目计划", pensea_spark: conflict.path });
+  await add("Work/Projects/乙.md", { type: "项目计划", source: ["[[双重来源]]"] });
+  app.metadataCache.getFileCache = f => ({ frontmatter: fieldsOf(f) });
+  const all = app.vault.getMarkdownFiles;
+  let enumerations = 0;
+  app.vault.getMarkdownFiles = () => { enumerations++; return all(); };
+  const cards = await scanSparks(app, settings);
+  assert.deepEqual(Object.fromEntries(cards.map(s => [s.title, s.projectPath])), {
+    旧灵感: legacy.path, 新灵感: modern.path, 双重来源: undefined, 原项目已删除: undefined,
+  });
+  assert.equal(enumerations, 1);
+});

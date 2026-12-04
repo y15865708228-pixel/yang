@@ -30,7 +30,8 @@ export function noteLink(file: TFile): string {
 
 // Absolute vault paths are unambiguous. Resolve legacy bare names only when their
 // folder context or unique basename identifies one file.
-export function resolveNoteLink(app: App, raw: string, originPath: string): TFile | undefined {
+export function resolveNoteLink(app: App, raw: string, originPath: string,
+  byBasename?: ReadonlyMap<string, TFile[]>): TFile | undefined {
   const reference = raw.trim();
   const wiki = /^\[\[([^|\]]+)(?:\|[^\]]*)?\]\]$/.exec(reference);
   if (!reference || (!wiki && /^(?:[a-z][\w+.-]*:|#)/i.test(reference))) return;
@@ -45,7 +46,7 @@ export function resolveNoteLink(app: App, raw: string, originPath: string): TFil
     return app.metadataCache?.getFirstLinkpathDest?.(target, originPath) ?? undefined;
   }
   if (local instanceof TFile) return local;
-  const matches = app.vault.getMarkdownFiles().filter(file => file.basename === target);
+  const matches = byBasename ? (byBasename.get(target) ?? []) : app.vault.getMarkdownFiles().filter(file => file.basename === target);
   if (matches.length === 1) return matches[0];
   if (matches.length > 1) return;
   return app.metadataCache?.getFirstLinkpathDest?.(target, originPath) ?? undefined;

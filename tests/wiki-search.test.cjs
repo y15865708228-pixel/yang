@@ -15,11 +15,12 @@ class Element {
     return child;
   }
   createDiv(options) { return this.createEl("div", options); }
+  createSpan(options) { return this.createEl("span", options); }
   addClass() {}
   setText(text) { this.text = text; }
   empty() { this.text = ""; this.children = []; }
   appendText(text) { this.text += text; }
-  focus() {}
+  focus() { this.focused = true; }
   addEventListener(name, cb) { this.handlers[name] = cb; }
   click() { return this.handlers.click({ preventDefault() {} }); }
   find(tag, text) {
@@ -32,16 +33,17 @@ class Element {
 }
 class Modal {
   constructor(app) { this.app = app; this.contentEl = new Element("div"); this.titleEl = new Element("h1"); }
+  open() { this.app.modal = this; this.onOpen(); }
   close() { this.onClose(); }
 }
 const host = { normalizePath: path.posix.normalize, TFile: class {}, Modal, Notice: class {} };
 const moduleOut = { exports: {} };
 const bundle = buildSync({ stdin: { resolveDir: path.resolve(__dirname, ".."), contents:
-  'export * from "./src/wiki/local-search"; export * from "./src/wiki/query"; export * from "./src/wiki/wiki-chat-modal"; export {buildEmbeddingIndex} from "./src/wiki/embedding-index";' },
+  'export * from "./src/sparks/wiki-panel"; export * from "./src/wiki/local-search"; export * from "./src/wiki/query"; export * from "./src/wiki/wiki-chat-modal"; export {buildEmbeddingIndex} from "./src/wiki/embedding-index";' },
   bundle: true, write: false, platform: "node", format: "cjs", external: ["obsidian"], loader: { ".md": "text" } });
 compileFunction(bundle.outputFiles[0].text, ["module", "exports", "require"])(moduleOut, moduleOut.exports,
   name => name === "obsidian" ? host : require(name));
-const { queryWiki, searchLocalWiki, invalidateWikiSearchFile, saveQueryAsWiki, WikiChatModal, buildEmbeddingIndex } = moduleOut.exports;
+const { WikiPanel, queryWiki, searchLocalWiki, invalidateWikiSearchFile, saveQueryAsWiki, WikiChatModal, buildEmbeddingIndex } = moduleOut.exports;
 
 function harness(notes, edges = []) {
   const files = new Map(), links = {}, calls = [], opened = [];
@@ -56,7 +58,8 @@ function harness(notes, edges = []) {
     metadataCache: { getFileCache: f => ({ frontmatter: f.fm }), resolvedLinks: links },
     vault: { getMarkdownFiles: () => [...files.values()], cachedRead: async f => f.body,
       getAbstractFileByPath: p => files.get(p), create: async (name, body) => create({path: name, body}) },
-    workspace: { getLeaf: () => ({ openFile: async f => { opened.push(f.path); } }) }
+    workspace: { getLeaf: () => ({ openFile: async f => { opened.push(f.path); } }),
+      setActiveLeaf(leaf, options) { this.focused = !!leaf && options.focus; } }
   };
   const provider = { chat: async msgs => { calls.push(msgs); return "参见本轮资料 [1]"; },
     embed() { assert.fail("仅配置 Chat 的 Wiki 用户不应发出向量请求"); } };
@@ -214,6 +217,7 @@ test("打开模态后可提问、保存并点击真实引用，窗口关闭后�
   assert.ok(modal.contentEl.find("button", "已保存"));
   await modal.contentEl.find("a", "铜线").click();
   assert.deepEqual(opened, [sample[0].path]);
+  assert.equal(app.workspace.focused, true);
   modal.onOpen();
   let finish, entered;
   const waiting = new Promise(resolve => { entered = resolve; });
@@ -238,4 +242,100 @@ test("网络往返中证据移动或配置更换会丢弃结果，模型无法�
   files.delete(sample[0].path);
   provider.chat = async () => { plugin.settings.wikiPath = "Different"; return "[1]"; };
   await assert.rejects(queryWiki(app, plugin, provider, "石桥"), /变化/);
+});
+
+function panelHarness() {
+  const notes = Array.from({ length: 7 }, (_, n) => ({ path: "Wiki/潮汐-" + n + ".md", body: "青舟团队的潮位变化记录，编号" + n }));
+  const { app, provider, plugin, calls, files, opened } = harness(notes);
+  const pages = [...files.values()];
+  pages.forEach((f, n) => { f.stat.mtime = n; });
+  plugin.llmProvider = null;
+  const checks = [];
+  const root = new Element("div");
+  const panel = new WikiPanel(root, app, plugin, async semantic => { checks.push(semantic); });
+  panel.refresh(pages);
+  const section = root.find("section"), field = section.find("input"), clear = section.find("button", "清空");
+  const region = cls => section.children.find(c => c.cls === cls);
+  const type = value => { field.value = value; field.handlers.input(); };
+  const enter = event => field.handlers.keydown({ key: "Enter", preventDefault() {}, ...event });
+  return { panel, section, field, type, enter, clear, region, checks, pages, app, plugin, provider, calls, opened };
+}
+
+test("侧栏离线搜索保留输入节点、顺序展示最多五项，清除后恢复最近更新入口", async () => {
+  const { app, panel, section, field, type, enter, clear, region, checks, pages, opened } = panelHarness();
+  const recent = region("pw-wiki-recent"), results = region("pw-wiki-results");
+  assert.deepEqual(recent.children.filter(e => e.tag === "a").map(e => e.text), ["潮汐-6", "潮汐-5", "潮汐-4"]);
+  await recent.children[1].click();
+  assert.deepEqual(opened, [pages[6].path]);
+  await section.find("button", "首次体检").click();
+  assert.deepEqual(checks, [false]);
+  assert.equal(section.find("button", "AI 查矛盾"), undefined);
+  type("  青舟团队  ");
+  panel.refresh(pages);
+  assert.equal(section.find("input"), field);
+  assert.equal(field.value, "  青舟团队  ");
+  await enter({ isComposing: true });
+  await enter({ keyCode: 229 });
+  assert.equal(results.hidden, true);
+  await enter();
+  assert.equal(results.children.length, 5);
+  assert.equal(results.children[0].text, "潮汐-0");
+  await results.children[0].click();
+  assert.equal(opened.at(-1), pages[0].path);
+  const report = await app.vault.create("Wiki/lint-report.md", "---\nissues_count: 2\n---\n");
+  panel.refresh(pages);
+  await new Promise(resolve => setImmediate(resolve));
+  await section.find("button", "最近体检 · 2 项问题").click();
+  assert.equal(opened.at(-1), report.path);
+  await clear.click();
+  assert.equal(field.value, "");
+  assert.equal(field.focused, true);
+  assert.equal(results.hidden, true);
+  type("不存在的榴莲火锅");
+  await enter();
+  assert.match(results.text, /没有找到/);
+});
+
+test("离线搜索等待时可清空或提交新词，旧请求不会恢复已清除的结果", async () => {
+  const { app, panel, type, enter, clear, region } = panelHarness();
+  const results = region("pw-wiki-results");
+  const read = app.vault.cachedRead;
+  let release;
+  const block = new Promise(resolve => { release = resolve; });
+  let first = true;
+  app.vault.cachedRead = async file => {
+    if (first) { first = false; await block; }
+    return read(file);
+  };
+  type("青舟团队");
+  const previous = enter();
+  await clear.click();
+  type("没有榴莲火锅");
+  await enter();
+  release();
+  await previous;
+  assert.match(results.text, /没有找到/);
+  await clear.click();
+  assert.equal(results.hidden, true);
+  panel.dispose();
+});
+
+test("侧栏随 Chat 配置切换为提问模式，把提交的问题送入真实弹窗一次", async () => {
+  const { app, plugin, panel, pages, field, section, type, enter, region, provider, calls, checks } = panelHarness();
+  plugin.llmProvider = provider;
+  panel.refresh(pages);
+  await section.find("button", "AI 查矛盾").click();
+  assert.deepEqual(checks, [true]);
+  type("潮汐-0 记录了什么？");
+  await enter();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(app.modal instanceof WikiChatModal);
+  assert.equal(calls.length, 1);
+  assert.equal(region("pw-wiki-results").hidden, true);
+  assert.equal(field.value, "");
+  assert.match(calls[0].at(-1).content, /我的问题：潮汐-0 记录了什么/);
+  assert.ok(app.modal.contentEl.find("a"));
+  app.modal.onClose();
+  app.modal.onOpen();
+  assert.equal(calls.length, 1);
 });

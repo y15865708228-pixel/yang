@@ -2,32 +2,28 @@
 
 /* ─── Design Tokens ─── */
 
-:root {
+body {
   /* Radius */
   --pw-radius: 14px;
   --pw-radius-sm: 10px;
   --pw-radius-xs: 7px;
   --pw-radius-pill: 50px;
 
-  /* Accent palette — refined indigo */
-  --pw-accent: #6366F1;
-  --pw-accent-hover: #4F46E5;
-  --pw-accent-soft: rgba(99, 102, 241, 0.10);
-  --pw-accent-glow: rgba(99, 102, 241, 0.20);
+  /* Observe the active Obsidian theme, including its user-selected accent. */
+  --pw-accent: var(--interactive-accent, #386773);
+  --pw-accent-ink: var(--text-accent, var(--text-normal));
+  --pw-accent-soft: var(--background-modifier-hover, rgba(56, 103, 115, .10));
 
-  /* Semantic colors — muted, harmonious */
-  --pw-red: #DC6B6B;
-  --pw-red-soft: rgba(220, 107, 107, 0.10);
-  --pw-orange: #D4915C;
-  --pw-orange-soft: rgba(212, 145, 92, 0.10);
-  --pw-green: #6BAF8D;
-  --pw-green-soft: rgba(107, 175, 141, 0.10);
-  --pw-blue: #6366F1;
-  --pw-blue-soft: rgba(99, 102, 241, 0.10);
-  --pw-purple: #9585B4;
-  --pw-purple-soft: rgba(149, 133, 180, 0.10);
-  --pw-teal: #7BA0A8;
-  --pw-teal-soft: rgba(123, 160, 168, 0.10);
+  --pw-red: var(--text-error, #914d49);
+  --pw-red-soft: rgba(145, 77, 73, .10);
+  --pw-orange: var(--pensea-gold, #806123);
+  --pw-orange-soft: rgba(131, 103, 53, .10);
+  --pw-green: var(--text-success, #406751);
+  --pw-blue: var(--pw-accent-ink);
+  --pw-teal: var(--pensea-teal, #386865);
+  --pw-strip-teal: #628780;
+  --pw-strip-slate: #788c94;
+  --pw-strip-amber: #ab8a53;
 
   /* Neutrals */
   --pw-text-primary: var(--text-normal);
@@ -45,14 +41,14 @@
   --pw-shadow: 0 1px 2px rgba(0,0,0,0.04), 0 1px 3px rgba(0,0,0,0.05);
   --pw-shadow-md: 0 2px 8px rgba(0,0,0,0.06), 0 4px 12px rgba(0,0,0,0.03);
   --pw-shadow-lg: 0 4px 16px rgba(0,0,0,0.08), 0 8px 24px rgba(0,0,0,0.04);
-  --pw-shadow-accent: 0 2px 12px rgba(99, 102, 241, 0.18);
+  --pw-shadow-accent: 0 1px 4px rgb(19 44 51 / 12%);
 
   /* Transitions */
   --pw-transition: 180ms cubic-bezier(0.25, 0.1, 0.25, 1);
   --pw-transition-fast: 120ms cubic-bezier(0.25, 0.1, 0.25, 1);
 
   /* Typography */
-  --pw-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --pw-font: var(--font-interface, system-ui), "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
   --pw-font-size: 0.82em;
   --pw-font-size-sm: 0.76em;
   --pw-font-size-xs: 0.70em;
@@ -66,20 +62,15 @@
 /* ─── Dark mode adjustments ─── */
 
 .theme-dark {
-  --pw-accent: #818CF8;
-  --pw-accent-hover: #6366F1;
-  --pw-accent-soft: rgba(129, 140, 248, 0.12);
-  --pw-accent-glow: rgba(129, 140, 248, 0.22);
-  --pw-red-soft: rgba(220, 107, 107, 0.14);
-  --pw-orange-soft: rgba(212, 145, 92, 0.14);
-  --pw-green-soft: rgba(107, 175, 141, 0.14);
-  --pw-blue-soft: rgba(129, 140, 248, 0.14);
-  --pw-purple-soft: rgba(149, 133, 180, 0.14);
-  --pw-teal-soft: rgba(123, 160, 168, 0.14);
+  --pw-orange: var(--pensea-gold, #d0b980);
+  --pw-teal: var(--pensea-teal, #a0bfb7);
+  --pw-strip-teal: #8fb1a9;
+  --pw-strip-slate: #9aadb5;
+  --pw-strip-amber: #bfa575;
   --pw-shadow: 0 1px 2px rgba(0,0,0,0.12), 0 1px 3px rgba(0,0,0,0.15);
   --pw-shadow-md: 0 2px 8px rgba(0,0,0,0.15), 0 4px 12px rgba(0,0,0,0.10);
   --pw-shadow-lg: 0 4px 16px rgba(0,0,0,0.20), 0 8px 24px rgba(0,0,0,0.15);
-  --pw-shadow-accent: 0 2px 16px rgba(129, 140, 248, 0.20);
+  --pw-shadow-accent: 0 1px 4px rgb(0 0 0 / 24%);
 }
 
 /* ─── Dashboard ─── */
@@ -95,7 +86,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--pw-gap);
-  min-width: 280px;
+  min-width: 0;
 }
 
 .pw-dashboard-region {
@@ -111,6 +102,15 @@
 }
 
 .pw-stat-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  height: auto;
+  min-width: 0;
+  cursor: pointer;
+  color: var(--pw-text-primary);
+  border: 1px solid var(--pw-border);
   background: var(--pw-surface);
   border-radius: var(--pw-radius-sm);
   padding: 10px 6px;
@@ -131,10 +131,10 @@
   border-radius: var(--pw-radius-sm) var(--pw-radius-sm) 0 0;
 }
 
-.pw-stat-card:nth-child(1)::before { background: linear-gradient(90deg, #7BA0A8, #95B8BF); }
-.pw-stat-card:nth-child(2)::before { background: linear-gradient(90deg, #9585B4, #B0A3C8); }
-.pw-stat-card:nth-child(3)::before { background: linear-gradient(90deg, #D4915C, #E0AD80); }
-.pw-stat-card:nth-child(4)::before { background: linear-gradient(90deg, #6366F1, #9585B4); }
+.pw-stat-card:nth-child(1)::before { background: var(--pw-strip-slate); }
+.pw-stat-card:nth-child(2)::before { background: var(--pw-strip-teal); }
+.pw-stat-card:nth-child(3)::before { background: var(--pw-strip-amber); }
+.pw-stat-card:nth-child(4)::before { background: var(--pw-accent); }
 
 .pw-stat-card:hover {
   transform: translateY(-2px);
@@ -291,7 +291,7 @@
 /* ─── Onboarding ─── */
 
 .pw-onboarding {
-  background: var(--pw-bg-secondary);
+  background: var(--pw-surface);
   border-radius: 14px;
   padding: 18px;
   margin-bottom: 14px;
@@ -332,7 +332,7 @@
 }
 
 .pw-onboarding-step.pw-step-clickable:hover {
-  background: var(--pw-bg-hover);
+  background: var(--pw-hover);
 }
 
 .pw-step-check {
@@ -367,7 +367,7 @@
   border-radius: 10px;
   border: none;
   background: var(--pw-accent);
-  color: white;
+  color: var(--text-on-accent, white);
   font-weight: 700;
   font-size: 0.92em;
   cursor: pointer;
@@ -573,6 +573,89 @@
 .pw-sparks-next svg {
   vertical-align: -1px;
 }
+
+/* Wiki shelf and dashboard navigation */
+.pw-wiki-panel {
+  padding: 10px 12px;
+  border: 1px solid var(--pw-border);
+  border-radius: var(--pw-radius-sm);
+  background: var(--background-primary);
+}
+.pw-wiki-panel .pw-wiki-heading {
+  margin: 0 0 6px;
+  font-size: .9em;
+  font-weight: 650;
+  color: var(--pw-text-primary);
+}
+.pw-wiki-search-row, .pw-wiki-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.pw-wiki-panel input.pw-wiki-input {
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  font-family: var(--pw-font);
+  font-size: .82em;
+}
+.pw-wiki-meta {
+  flex-wrap: wrap;
+  color: var(--pw-text-secondary);
+  font-size: .79em;
+  padding-top: 5px;
+}
+.pw-wiki-results, .pw-wiki-recent {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  font-size: .82em;
+}
+.pw-wiki-panel [hidden] { display: none; }
+.pw-wiki-recent > span { color: var(--pw-text-secondary); }
+.pw-wiki-results:not(:empty), .pw-wiki-recent:not(:empty) {
+  margin-top: 5px;
+}
+.pw-wiki-panel :is(.pw-wiki-action, .pw-wiki-link, .pw-wiki-clear),
+.pw-sparks-row .pw-sparks-project, .pw-daily-task .pw-daily-task-text {
+  height: auto;
+  max-width: 100%;
+  min-width: 0;
+  box-shadow: none;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--pw-accent-ink);
+  cursor: pointer;
+  text-align: start;
+  font: inherit;
+  padding: 3px 4px;
+}
+.pw-wiki-panel .pw-wiki-link, .pw-daily-task .pw-daily-task-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pw-wiki-panel :is(.pw-wiki-action, .pw-wiki-link, .pw-wiki-clear):hover,
+.pw-sparks-row .pw-sparks-project:hover {
+  background: var(--pw-hover);
+  text-decoration: underline;
+}
+.pw-dashboard :is(button, input, a):focus-visible,
+.pw-review-modal button:focus-visible {
+  outline: 2px solid var(--background-modifier-border-focus, var(--pw-accent-ink));
+  outline-offset: 1px;
+}
+.pw-sparks-row .pw-sparks-project { flex-shrink: 0; }
+.pw-daily-task:has(.pw-daily-task-check) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.pw-daily-task input.pw-daily-task-check { flex: 0 0 auto; margin: 0; }
+.pw-daily-task .pw-daily-task-text { flex: 1; color: var(--pw-text-secondary); }
+.pw-daily-task .pw-daily-task-text:hover { color: var(--pw-text-primary); text-decoration: underline; }
 
 /* ─── Daily Overview / Calendar — 文艺范 ─── */
 
@@ -912,6 +995,32 @@
   letter-spacing: -0.02em;
 }
 
+.pw-review-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.pw-review-heading h3 { margin: 0; overflow-wrap: anywhere; }
+.pw-review-modal .pw-review-source {
+  height: auto;
+  padding: 3px 5px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--pw-accent-ink);
+  font-size: .82em;
+  cursor: pointer;
+}
+.pw-review-modal .pw-review-source:hover { text-decoration: underline; }
+.pw-review-prompt {
+  padding: 12px 14px;
+  color: var(--pw-text-primary);
+  border-inline-start: 3px solid var(--pw-strip-teal);
+  background: var(--pw-surface);
+}
+
 .pw-review-modal .card-front {
   font-size: 1.05em;
   line-height: 1.7;
@@ -956,7 +1065,6 @@
   border: none;
   font-size: 0.85em;
   font-weight: 700;
-  color: #fff;
   transition: transform var(--pw-transition), box-shadow var(--pw-transition);
   letter-spacing: -0.01em;
 }
@@ -970,22 +1078,20 @@
   transform: scale(0.95);
 }
 
-.pw-review-modal .rating-btn.again {
-  background: linear-gradient(135deg, #DC6B6B, #C4727E);
-  box-shadow: 0 2px 8px rgba(220, 107, 107, 0.25);
+.pw-review-modal .rating-btn {
+  color: var(--pw-text-primary);
+  background: var(--pw-surface);
+  border: 1px solid var(--pw-border);
+  border-top: 3px solid var(--rating-stripe);
+  height: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
-.pw-review-modal .rating-btn.hard {
-  background: linear-gradient(135deg, #D4915C, #C9A84C);
-  box-shadow: 0 2px 8px rgba(212, 145, 92, 0.25);
-}
-.pw-review-modal .rating-btn.good {
-  background: linear-gradient(135deg, #6BAF8D, #7BA0A8);
-  box-shadow: 0 2px 8px rgba(107, 175, 141, 0.25);
-}
-.pw-review-modal .rating-btn.easy {
-  background: linear-gradient(135deg, #6366F1, #9585B4);
-  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.25);
-}
+.pw-review-modal .rating-btn.again { --rating-stripe: var(--pw-red); }
+.pw-review-modal .rating-btn.hard { --rating-stripe: var(--pw-strip-amber); }
+.pw-review-modal .rating-btn.good { --rating-stripe: var(--pw-strip-teal); }
+.pw-review-modal .rating-btn.easy { --rating-stripe: var(--pw-accent); }
 
 /* ─── Wiki Chat Modal ─── */
 
@@ -1020,11 +1126,11 @@
 }
 
 .pw-wiki-chat .message.user {
-  background: linear-gradient(135deg, #6366F1, #9585B4);
-  color: #fff;
+  background: var(--pw-accent);
+  color: var(--text-on-accent, white);
   margin-left: auto;
   border-bottom-right-radius: var(--pw-radius-xs);
-  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.20);
+  box-shadow: var(--pw-shadow-accent);
 }
 
 .pw-wiki-chat .message.assistant {
@@ -1082,7 +1188,7 @@
 .callout[data-callout="target"] { --callout-color: 149, 133, 180; --callout-icon: lucide-crosshair; }
 .callout[data-callout="spark"] { --callout-color: 201, 168, 76; --callout-icon: lucide-sparkles; }
 .callout[data-callout="heart"] { --callout-color: 196, 114, 126; --callout-icon: lucide-heart; }
-.callout[data-callout="person"] { --callout-color: 99, 102, 241; --callout-icon: lucide-user; }
+.callout[data-callout="person"] { --callout-color: var(--callout-info, var(--color-blue-rgb, 56, 103, 115)); --callout-icon: lucide-user; }
 
 /* ─── Reading View ─── */
 

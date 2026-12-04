@@ -1,0 +1,152 @@
+import { App, Notice, TFile, normalizePath } from "obsidian";
+import type { PenseaPlugin } from "../types";
+import { reportIssueCount } from "../wiki/health-report";
+import { isSearchablePage, searchLocalWiki } from "../wiki/local-search";
+import { WikiChatModal } from "../wiki/wiki-chat-modal";
+
+/** Keep the editable DOM node alive across dashboard refreshes, including IME composition. */
+export class WikiPanel {
+  private input: HTMLInputElement;
+  private clear: HTMLButtonElement;
+  private results: HTMLElement;
+  private recent: HTMLElement;
+  private meta: HTMLElement;
+  private revision = 0;
+  private scope = "";
+  private disposed = false;
+
+  constructor(parent: HTMLElement, private app: App, private plugin: PenseaPlugin,
+      private runHealth: (semantic: boolean) => Promise<void>) {
+    const panel = parent.createEl("section", { cls: "pw-wiki-panel", attr: { "aria-label": "Wiki 知识库" } });
+    panel.createEl("h3", { cls: "pw-wiki-heading", text: "Wiki 知识库" });
+    const row = panel.createDiv({ cls: "pw-wiki-search-row" });
+    this.input = row.createEl("input", { cls: "pw-wiki-input", type: "text",
+      placeholder: "向 Wiki 提问或搜索…", attr: { "aria-label": "向 Wiki 提问或搜索", enterkeyhint: "search" } });
+    this.clear = row.createEl("button", { cls: "pw-wiki-clear", text: "清空", attr: { "aria-label": "清空 Wiki 搜索" } });
+    this.clear.hidden = true;
+    this.results = panel.createDiv({ cls: "pw-wiki-results", attr: { "aria-live": "polite" } });
+    this.results.hidden = true;
+    this.meta = panel.createDiv({ cls: "pw-wiki-meta" });
+    this.recent = panel.createDiv({ cls: "pw-wiki-recent" });
+    this.input.addEventListener("input", () => this.resetResults());
+    this.clear.addEventListener("click", () => {
+      this.input.value = "";
+      this.resetResults();
+      this.input.focus();
+    });
+    this.input.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 || event.repeat) return;
+      event.preventDefault();
+      return this.submit();
+    });
+  }
+
+  private resetResults() {
+    this.revision++;
+    this.results.empty();
+    this.results.hidden = true;
+    this.clear.hidden = !this.input.value;
+  }
+
+  private async submit() {
+    const question = this.input.value.trim();
+    if (!question || this.disposed) return;
+    this.resetResults();
+    const provider = this.plugin.llmProvider;
+    if (provider) {
+      new WikiChatModal(this.app, this.plugin, provider, question).open();
+      this.input.value = "";
+      this.clear.hidden = true;
+      return;
+    }
+
+    const revision = this.revision;
+    this.results.hidden = false;
+    this.results.setText("正在搜索…");
+    try {
+      const search = await searchLocalWiki(this.app, this.plugin.settings, question);
+      if (this.revision !== revision) return;
+      this.results.empty();
+      const paths = search.paths.slice(0, 5);
+      if (!paths.length) this.results.setText("没有找到匹配的 Wiki 页面。");
+      for (const path of paths) {
+        const page = search.pages.get(path)!;
+        this.pageLink(this.results, page.file, page.title);
+      }
+    } catch (error) {
+      if (this.revision === revision) this.results.setText(error instanceof Error ? error.message : "Wiki 搜索未完成，请重试。");
+    }
+  }
+
+  private pageLink(parent: HTMLElement, file: TFile, label: string) {
+    const path = file.path;
+    const link = parent.createEl("a", { cls: "pw-wiki-link", text: label, href: "#", attr: { title: path } });
+    link.addEventListener("click", async event => {
+      event.preventDefault();
+      if (!isSearchablePage(path, this.plugin.settings) || file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file) {
+        new Notice("这篇笔记已移动或删除，请重新选择。");
+        return;
+      }
+      try { await this.app.workspace.getLeaf(false).openFile(file); }
+      catch { new Notice("无法打开 Wiki 笔记，请重试。"); }
+    });
+  }
+
+  refresh(pages: readonly TFile[]) {
+    if (this.disposed) return;
+    const settings = this.plugin.settings;
+    const scope = JSON.stringify([settings.wikiPath, settings.templatesPath]);
+    if (scope !== this.scope) {
+      this.scope = scope;
+      this.resetResults();
+    }
+    this.meta.empty();
+    this.meta.createSpan({ text: pages.length + " 页" });
+    const reportPath = normalizePath(settings.wikiPath + "/lint-report.md");
+    const report = this.app.vault.getAbstractFileByPath(reportPath);
+    if (report instanceof TFile) {
+      const open = this.meta.createEl("button", { cls: "pw-wiki-action", text: "查看体检报告" });
+      void this.showReportCount(open, report);
+      open.addEventListener("click", async () => {
+        if (this.app.vault.getAbstractFileByPath(reportPath) !== report || this.plugin.settings.wikiPath !== settings.wikiPath ||
+            report.path !== normalizePath(this.plugin.settings.wikiPath + "/lint-report.md")) {
+          new Notice("体检报告位置已变化，请重试。");
+          return;
+        }
+        try { await this.app.workspace.getLeaf(false).openFile(report); }
+        catch { new Notice("无法打开体检报告，请重试。"); }
+      });
+    } else {
+      this.meta.createEl("button", { cls: "pw-wiki-action", text: "首次体检" })
+        .addEventListener("click", () => this.runHealth(false));
+    }
+    if (this.plugin.llmProvider) {
+      this.meta.createEl("button", { cls: "pw-wiki-action", text: "AI 查矛盾" })
+        .addEventListener("click", () => this.runHealth(true));
+    }
+    this.recent.empty();
+    this.recent.hidden = !pages.length;
+    if (!pages.length) return;
+    this.recent.createSpan({ text: "最近更新" });
+    const latest = [...pages].sort((a, b) => b.stat.mtime - a.stat.mtime || a.path.localeCompare(b.path)).slice(0, 3);
+    for (const file of latest) this.pageLink(this.recent, file, file.basename);
+  }
+
+  private async showReportCount(button: HTMLButtonElement, report: TFile) {
+    try {
+      const contents = await this.app.vault.cachedRead(report);
+      // Older or handwritten reports can exist without a computed count. Keep their generic button.
+      const header = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(contents);
+      if (header && /^issues_count:[ \t]*\d+[ \t]*(?:#.*)?\r?$/m.test(header[1])) {
+        button.setText("最近体检 · " + reportIssueCount(contents) + " 项问题");
+      }
+    } catch {
+      // Reading the summary is optional; the existing button still opens the report.
+    }
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.revision++;
+  }
+}

@@ -46,6 +46,7 @@ export interface Spark {
   source: string;
   area: string;
   project: string;
+  projectPath?: string;
   created: string;
   updated: string;
   staleDays: number;
