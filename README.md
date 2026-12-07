@@ -137,7 +137,7 @@ Pensea: 初始化 Vault 结构
 
 在看板 Wiki 标题旁点 **整理**，先预览目录分组、双向相关词条和失效来源的修复依据，再一次应用。默认预览在设备上运行。主动选择 AI 复核会把候选信息发送给已配置的 Chat 服务。体检只把断链和失效锚点计入看板；独立参考页和 AI 疑点在报告中分节展示。
 
-应用整理前，桌面版会把受影响文件备份到库外的本机 Pensea 备份目录（Windows 通常在 `%USERPROFILE%\AppData\Local\Pensea\Backups\Wiki`）。移动端或备份目录受限时，只在设备上保留最近一次恢复快照。在整理预览中可恢复上次整理；发现整理后的手写改动时，会保留现场并指出冲突文件。
+应用整理前，桌面版会把受影响文件备份到库外的本机 Pensea 备份目录（Windows 通常在 `%USERPROFILE%\AppData\Local\Pensea\Backups\Wiki`）。移动端或备份目录受限时，只在设备上保留最近一次恢复快照。在整理预览中可恢复上次整理；发现整理后的手写改动时，会保留现场并指出冲突文件。Obsidian 1.6.6 以前若需撤回本次新建的索引，会先提示将该文件移入回收站，再恢复其余改动。
 
 网页剪藏可以直接保存到 Inbox，随后用「Wiki: 处理 Inbox」归档。[Obsidian Web Clipper](https://obsidian.md/clipper)
 
@@ -285,7 +285,7 @@ Pensea solves one core problem: **open it and know exactly what to do next**.
 
 Choose **Distill / update to Wiki** from the editor context menu or command palette to create or refresh a linked Wiki page in place. The source gains a `wiki` link and keeps its location. Inbox processing still files its sources into PARA. Distillation sends the source content, existing categories and shortlisted Wiki context to the configured Chat provider. Repeating the command skips unchanged input and offers a comparison if you edited the generated summary.
 
-Select **整理** beside the Wiki index to preview a grouped directory, reciprocal topic links and high-confidence source repairs offline. Optional AI review sends candidate information to your Chat provider. Applying the preview saves a desktop backup outside the vault or a single device-local recovery snapshot where filesystem access is restricted. Restore from the same preview. Broken links and anchors count toward the dashboard warning; independent reference pages and potential AI conflicts have their own report sections.
+Select **整理** beside the Wiki index to preview a grouped directory, reciprocal topic links and high-confidence source repairs offline. Optional AI review sends candidate information to your Chat provider. Applying the preview saves a desktop backup outside the vault or a single device-local recovery snapshot where filesystem access is restricted. Restore from the same preview. On Obsidian versions before 1.6.6, restoring a newly created index requires first moving it to the trash. Broken links and anchors count toward the dashboard warning; independent reference pages and potential AI conflicts have their own report sections.
 
 The Wiki panel sits between Sparks and the calendar. Press Enter to ask with Chat or search up to five matching pages offline. Open the Wiki index from the panel heading or select one of the three most recently updated pages. A positive issue count links to the latest report. Click the Health Check shortcut for an offline check, or right-click it for an AI comparison when Chat is configured.
 

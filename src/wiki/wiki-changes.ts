@@ -24,6 +24,10 @@ function conflict(path: string): Error {
   return new Error("文件已改变或有未保存的编辑，请重新预览：" + path);
 }
 
+function manualTrash(path: string) {
+  return new Error("请先将本次整理新建的文件移入回收站，再恢复其他笔记：" + path);
+}
+
 async function assertBefore(app: App, change: WikiChange) {
   const file = app.vault.getAbstractFileByPath(change.path);
   if (change.before === null) {
@@ -32,6 +36,8 @@ async function assertBefore(app: App, change: WikiChange) {
   }
   if (!(file instanceof TFile) || await app.vault.read(file) !== change.before ||
       file.path !== change.path || hasEditorConflict(app, file, change.before)) throw conflict(change.path);
+  // A legacy confirmation dialog can outlive our content check while sync or the editor is active.
+  if (change.after === null && !requireApiVersion("1.6.6")) throw manualTrash(change.path);
 }
 
 async function writeOne(app: App, change: WikiChange) {
@@ -51,7 +57,7 @@ async function writeOne(app: App, change: WikiChange) {
     if (requireApiVersion("1.6.6")) {
       if (!await app.fileManager.trashFile(file)) throw new Error("无法移入回收站：" + path);
     } else {
-      if (!await app.fileManager.promptForDeletion(file)) throw new Error("已取消恢复删除：" + path);
+      throw manualTrash(path);
     }
     return;
   }

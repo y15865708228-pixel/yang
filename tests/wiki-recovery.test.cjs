@@ -119,12 +119,26 @@ test("backup failure writes nothing; a concurrent edit midway through a batch su
   assert.equal(h.files.get("乙.md").text, "用户正在修改");
 });
 
-test("older Obsidian uses the file manager's confirmation and respects a declined deletion", async () => {
+test("older Obsidian preserves a generated file throughout restore, including edits made during a deletion prompt", async () => {
   const h = harness("", "old-version", true, false);
   const item = h.change("整理建的索引.md", "# 自动索引", null);
   let prompted = 0;
-  h.app.fileManager.promptForDeletion = async () => { prompted++; return false; };
-  await assert.rejects(h.applyWikiEdits(h.app, [item]), /取消/);
-  assert.equal(prompted, 1);
+  h.app.fileManager.promptForDeletion = async () => { prompted++; return true; };
+  await assert.rejects(h.applyWikiEdits(h.app, [item]), /移入回收站/);
+  assert.equal(prompted, 0);
+  h.app.workspace = { activeEditor: { file: h.files.get(item.path), editor: { getValue: () => "用户新草稿" } } };
+  await assert.rejects(h.applyWikiEdits(h.app, [item]), /未保存/);
+  delete h.app.workspace;
   assert.equal(h.files.get(item.path).text, item.before);
+  const old = h.change("另一篇笔记.md", "整理过", "恢复目标");
+  const hash = h.contentHash;
+  const snapshot = { vault: "old-version", entries: [
+    { path: old.path, beforeHash: await hash(old.after), afterHash: await hash(old.before), original: old.after, prefix: 0, suffix: 0 },
+    { path: item.path, beforeHash: null, afterHash: await hash(item.before), original: "", prefix: 0, suffix: 0 },
+  ] };
+  await assert.rejects(h.restoreOrganizationBackup(h.app, snapshot), /移入回收站/);
+  assert.equal(h.files.get(old.path).text, old.before);
+  h.files.delete(item.path);
+  assert.equal(await h.restoreOrganizationBackup(h.app, snapshot), 1);
+  assert.equal(h.files.get(old.path).text, old.after);
 });
