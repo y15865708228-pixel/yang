@@ -21,9 +21,9 @@ const bundle = buildSync({
   supported: { "dynamic-import": false }, external: ["obsidian"],
 }).outputFiles[0].text;
 
-function harness(home, vaultRoot, desktop = true) {
+function harness(home, vaultRoot, desktop = true, modern = true) {
   const obsidian = { TFile, FileSystemAdapter, Modal: class {}, MarkdownView: class {},
-    Platform: { isDesktopApp: desktop }, normalizePath: path.posix.normalize, requireApiVersion: () => true };
+    Platform: { isDesktop: desktop, isDesktopApp: desktop }, normalizePath: path.posix.normalize, requireApiVersion: () => modern };
   const entry = { exports: {} };
   compileFunction(bundle, ["module", "exports", "require"])(entry, entry.exports, name =>
     name === "obsidian" ? obsidian : name === "os" ? {platform: () => "linux", homedir: () => home} : require(name));
@@ -117,4 +117,14 @@ test("backup failure writes nothing; a concurrent edit midway through a batch su
   await assert.rejects(h.applyWikiEdits(h.app, changes), /重新预览/);
   assert.equal(h.files.get("甲.md").text, "一");
   assert.equal(h.files.get("乙.md").text, "用户正在修改");
+});
+
+test("older Obsidian uses the file manager's confirmation and respects a declined deletion", async () => {
+  const h = harness("", "old-version", true, false);
+  const item = h.change("整理建的索引.md", "# 自动索引", null);
+  let prompted = 0;
+  h.app.fileManager.promptForDeletion = async () => { prompted++; return false; };
+  await assert.rejects(h.applyWikiEdits(h.app, [item]), /取消/);
+  assert.equal(prompted, 1);
+  assert.equal(h.files.get(item.path).text, item.before);
 });

@@ -51,7 +51,7 @@ async function writeOne(app: App, change: WikiChange) {
     if (requireApiVersion("1.6.6")) {
       if (!await app.fileManager.trashFile(file)) throw new Error("无法移入回收站：" + path);
     } else {
-      await app.vault.trash(file, true);
+      if (!await app.fileManager.promptForDeletion(file)) throw new Error("已取消恢复删除：" + path);
     }
     return;
   }

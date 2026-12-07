@@ -81,7 +81,8 @@ function codeIs(error: unknown, ...codes: string[]) {
 }
 
 async function diskStore(app: App) {
-  if (Platform.isDesktopApp && app.vault.adapter instanceof FileSystemAdapter) {
+  if (Platform.isDesktop) {
+    if (!Platform.isDesktopApp || !(app.vault.adapter instanceof FileSystemAdapter)) return null;
     const [fs, path, os] = await Promise.all([import("fs/promises"), import("path"), import("os")]);
     const vault = await fs.realpath(app.vault.adapter.getBasePath());
     const appData = os.platform() === "win32" ? ["AppData", "Local"] :

@@ -8,6 +8,8 @@ export default defineConfig([
   {
     files: ["src/**/*.ts"],
     rules: {
+      "obsidianmd/no-nodejs-modules": "error",
+      "obsidianmd/prefer-file-manager-trash-file": "error",
       "@typescript-eslint/no-unsafe-argument": "error",
       "@typescript-eslint/no-unsafe-assignment": "error",
       "@typescript-eslint/no-unsafe-call": "error",
