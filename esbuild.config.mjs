@@ -25,6 +25,7 @@ esbuild
       "@lezer/lr",
       ...builtinModules,
     ],
+    supported: { "dynamic-import": false },
     format: "cjs",
     target: "es2018",
     logLevel: "info",

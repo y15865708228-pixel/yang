@@ -29,6 +29,23 @@ export function openSource(app: App, file: TFile): string | undefined {
 type EditorRefresh = { before: string; after: string; editors: WeakSet<Editor> };
 const editorRefreshes = new WeakMap<TFile, EditorRefresh>();
 
+/** A vault write can finish before the editor displays the new content. Call after checking for drafts. */
+export function recordCleanEditorRefresh(app: App, file: TFile, before: string, after: string) {
+  const edits = Array.from(openEditors(app, file));
+  const old = editorRefreshes.get(file);
+  const previous = before.replace(/\r\n/g, "\n");
+  const lagging = old?.after === previous && edits.some(e =>
+    old.editors.has(e) && e.getValue().replace(/\r\n/g, "\n") === old.before);
+  const refresh = { before: lagging && old ? old.before : previous, after: after.replace(/\r\n/g, "\n"), editors: new WeakSet(edits) };
+  editorRefreshes.set(file, refresh);
+  return () => {
+    if (editorRefreshes.get(file) === refresh) {
+      if (old) editorRefreshes.set(file, old);
+      else editorRefreshes.delete(file);
+    }
+  };
+}
+
 /** Only an editor that was clean at this exact file's upgrade may lag behind the disk. */
 function* changedBuffers(app: App, file: TFile, disk: string): Generator<string> {
   const current = disk.replace(/\r\n/g, "\n");

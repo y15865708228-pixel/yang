@@ -133,6 +133,12 @@ Pensea: 初始化 Vault 结构
 
 **Wiki 检索默认在本地进行。** 中文问题可匹配标题、别名、标签、可见正文和双链邻页。需要语义匹配时，再展开 Embedding 设置。可选硅基流动的 `BAAI/bge-m3`（免费推荐）、百炼的 `qwen3.7-text-embedding-flash`、智谱的 `embedding-3`、本地 Ollama / LM Studio 的 `bge-m3`，也支持 OpenAI、Gemini 和自定义兼容服务。**测试 Embedding** 单独验证向量服务，本机免密服务可直接测试。向量服务超时，本轮问答继续使用本地检索。
 
+在项目、复盘或学习笔记的编辑器右键选择 **提炼 / 更新到 Wiki**，也可从命令面板执行。原笔记保留在原路径，属性里只增补 `wiki` 双链。再次执行会更新同一篇 Wiki；来源无变化会跳过，手改过的摘要可对照后决定。原有「处理 Inbox」仍负责 PARA 归位。提炼时 Chat 服务会收到待提炼内容、已有分类以及相关候选页面的标题和短摘录。
+
+在看板 Wiki 标题旁点 **整理**，先预览目录分组、双向相关词条和失效来源的修复依据，再一次应用。默认预览在设备上运行。主动选择 AI 复核会把候选信息发送给已配置的 Chat 服务。体检只把断链和失效锚点计入看板；独立参考页和 AI 疑点在报告中分节展示。
+
+应用整理前，桌面版会把受影响文件备份到库外的本机 Pensea 备份目录（Windows 通常在 `%USERPROFILE%\AppData\Local\Pensea\Backups\Wiki`）。移动端或备份目录受限时，只在设备上保留最近一次恢复快照。在整理预览中可恢复上次整理；发现整理后的手写改动时，会保留现场并指出冲突文件。
+
 网页剪藏可以直接保存到 Inbox，随后用「Wiki: 处理 Inbox」归档。[Obsidian Web Clipper](https://obsidian.md/clipper)
 
 ### 日常使用流程
@@ -186,9 +192,11 @@ Pensea: 初始化 Vault 结构
 | `打开 Sparks 看板` | 侧边栏看板 | 否 |
 | `测试 Chat 连接` | 验证 API 配置 | 是 |
 | `复习到期卡片` | 间隔重复复习 | 否 |
-| `Wiki: 处理 Inbox` | AI 归档 Inbox | 是 |
+| `Wiki: 处理 Inbox` | 提炼并将 Inbox 原笔记归位到 PARA | 是 |
+| `提炼 / 更新到 Wiki` | 在原笔记所在位置建立或更新其 Wiki 页 | 是 |
+| `Wiki: 自动整理目录与关联` | 预览并批量整理主题目录、互链和历史来源 | 默认离线，可选 AI 复核 |
 | `Wiki: 提问` | 对知识库问答 | 是 |
-| `Wiki: 健康检查（离线结构）` | 查孤儿页和断链，更新报告并保护批注 | 否 |
+| `Wiki: 健康检查（离线结构）` | 核对断链与失效锚点，单列待关联参考页，保留批注 | 否 |
 | `Wiki: AI 核对矛盾与过时表述` | 对照相关页与证据摘录 | 是 |
 | `重建 Wiki Embedding 索引` | 重建可选语义索引 | 仅需向量服务 |
 | `整理笔记排版` | AI 整理排版 | 是 |
@@ -217,7 +225,8 @@ Pensea 将密钥保存在当前仓库的插件设置中。OpenAI 兼容服务通
 | 功能 | 发送的内容 |
 |------|------------|
 | 排版、续写、选区改写 | 排版发送整篇笔记，续写发送光标前的文字及光标后的字数，润色等选区操作发送选中文字。 |
-| 处理 Inbox | 逐篇发送待归档笔记的正文，过滤 YAML、注释和空占位。 |
+| 处理 Inbox、提炼 / 更新到 Wiki | 原笔记标题和可见正文，以及现有分类清单、候选 Wiki 标题、分类和短摘录。 |
+| 整理目录与关联 | 本地整理零网络请求。主动点 AI 复核才发送候选对的标题、分类、证据摘录和现有分类清单。 |
 | Wiki 问答、健康检查 | 问答发送问题、入选页面的标题/路径/证据摘录，追问时可带本窗口相关的近期对话。离线结构检查没有网络请求。主动选择 AI 核对时，发送选中的相关页面路径和摘录。 |
 | 智能命名 | 发送笔记正文开头最多 1,000 个字符。配置 Chat 后，编辑 `Untitled` 等默认名称的笔记也可能自动触发命名。 |
 | Wiki 向量索引 | 发送每个待索引页面的正文开头最多 800 个字符，正文为空时发送文件名。启用向量后，启动插件、创建、编辑、移动或删除页面会触发增量核对。正文超出摘录长度的内容仍参与本地全文检索。 |
@@ -273,6 +282,10 @@ Pensea solves one core problem: **open it and know exactly what to do next**.
 ## Features
 
 ### Direction at a glance
+
+Choose **Distill / update to Wiki** from the editor context menu or command palette to create or refresh a linked Wiki page in place. The source gains a `wiki` link and keeps its location. Inbox processing still files its sources into PARA. Distillation sends the source content, existing categories and shortlisted Wiki context to the configured Chat provider. Repeating the command skips unchanged input and offers a comparison if you edited the generated summary.
+
+Select **整理** beside the Wiki index to preview a grouped directory, reciprocal topic links and high-confidence source repairs offline. Optional AI review sends candidate information to your Chat provider. Applying the preview saves a desktop backup outside the vault or a single device-local recovery snapshot where filesystem access is restricted. Restore from the same preview. Broken links and anchors count toward the dashboard warning; independent reference pages and potential AI conflicts have their own report sections.
 
 The Wiki panel sits between Sparks and the calendar. Press Enter to ask with Chat or search up to five matching pages offline. Open the Wiki index from the panel heading or select one of the three most recently updated pages. A positive issue count links to the latest report. Click the Health Check shortcut for an offline check, or right-click it for an AI comparison when Chat is configured.
 
@@ -379,7 +392,8 @@ Chat and embedding endpoints are independent. A blank embedding key reuses a cha
 | Feature | Content sent |
 |---------|--------------|
 | Writing tools | Formatting sends the whole note. Continue writing sends the text before the cursor and the number of characters after it. Selection tools such as polish send the selected text. |
-| Process Inbox | The body of each note, excluding frontmatter, comments and empty placeholders. |
+| Inbox processing and Wiki distillation | Source title and visible body, existing categories, and selected Wiki titles, categories and excerpts. |
+| Wiki organization | Local previews use no network. Optional AI review sends candidate titles, categories, evidence excerpts and the existing category list. |
 | Wiki Q&A and health check | Q&A sends the question and selected page titles, paths and passages. Follow-ups can include recent relevant turns. Structural checks run offline. An explicit AI check sends related page paths and excerpts. |
 | Smart naming | Up to the first 1,000 characters of the note body. Once Chat is configured, editing a note with a generic name such as `Untitled` can trigger this automatically. |
 | Wiki embedding index | Up to the first 800 characters of each indexed page body, or the filename if the excerpt is empty. When enabled, embeddings are reconciled on startup and on file changes. Local full-text retrieval also covers text beyond the excerpt. |

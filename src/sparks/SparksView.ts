@@ -10,6 +10,7 @@ import type { Spark, SparkStatus, PenseaSettings, PenseaPlugin } from "../types"
 import { captureNote } from "./flow-notes";
 import { scanSparks, isStale, promoteSpark, updateSparkStatus } from "./spark-engine";
 import { processInbox } from "../wiki/ingest";
+import { hardIssueCount } from "../wiki/health-report";
 import { lintWiki } from "../wiki/lint";
 import { isWikiContentPage } from "../wiki/wiki-path";
 import { collectWeeklyStats, generateWeeklyReport } from "../weekly/weekly-report";
@@ -633,7 +634,7 @@ export class SparksView extends ItemView {
       if (!(report instanceof TFile)) throw new Error("找不到本次生成的体检报告，请刷新重试。");
       this.refreshWikiPanel();
       await this.app.workspace.getLeaf(false).openFile(report);
-      this.setStatus("健康检查完成 · " + issues.length + " 项问题", "done");
+      this.setStatus("健康检查完成 · " + hardIssueCount(issues) + " 项问题", "done");
       window.setTimeout(() => this.clearStatus(), 3000);
     } catch (e: unknown) {
       this.setStatus(`❌ ${(e instanceof Error ? e.message : String(e)).substring(0, 80)}`, "error");

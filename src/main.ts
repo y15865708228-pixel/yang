@@ -12,9 +12,10 @@ import { SPARKS_VIEW_TYPE, SparksView } from "./sparks/SparksView";
 import { getSRSData, buildReviewQueue, createReviewRenameHandler, invalidateReviewSource } from "./srs/review-scheduler";
 import { ReviewModal } from "./srs/review-modal";
 import { PENSEA_ICON_SMALL } from "./utils/plugin-icon";
-import { processInbox } from "./wiki/ingest";
+import { distillNote, processInbox } from "./wiki/ingest";
 import { WikiChatModal } from "./wiki/wiki-chat-modal";
 import { openWikiSource, WIKI_SOURCE_ACTION } from "./wiki/source-link";
+import { WikiOrganizeModal, confirmWikiSummary } from "./wiki/organize-modal";
 import { lintWiki } from "./wiki/lint";
 import { collectWeeklyStats, generateWeeklyReport } from "./weekly/weekly-report";
 import { buildEmbeddingIndex, updateEmbeddingIndex, invalidateEmbeddingWork } from "./wiki/embedding-index";
@@ -123,6 +124,22 @@ export default class PenseaMainPlugin extends Plugin {
         try { await processInbox(this.app, this.settings, this.llmProvider); }
         catch (error) { new Notice("处理 Inbox 未完成：" + (error instanceof Error ? error.message : String(error))); }
       },
+    });
+
+    this.addCommand({
+      id: "wiki-distill",
+      name: "提炼 / 更新到 Wiki",
+      checkCallback: checking => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file || file.extension !== "md" || isWikiFile(file.path, this.settings.wikiPath) ||
+            isWikiFile(file.path, this.settings.templatesPath)) return false;
+        if (!checking) void this.distill(file);
+        return true;
+      },
+    });
+    this.addCommand({
+      id: "wiki-organize", name: "Wiki: 自动整理目录与关联",
+      callback: () => new WikiOrganizeModal(this.app, this).open(),
     });
 
     // Phase 5: Wiki Query
@@ -283,6 +300,11 @@ export default class PenseaMainPlugin extends Plugin {
         if (!(view instanceof MarkdownView)) return;
         const selected = editor.getSelection();
         const sourceFile = view.file;
+        if (sourceFile && !isWikiFile(sourceFile.path, this.settings.wikiPath) &&
+            !isWikiFile(sourceFile.path, this.settings.templatesPath)) {
+          menu.addItem(item => item.setTitle("提炼 / 更新到 Wiki").setIcon("book-open")
+            .onClick(() => this.distill(sourceFile)));
+        }
 
         // ─── 选中文字时：灵感 + AI 改写 ───
         if (selected.trim() && sourceFile) {
@@ -437,6 +459,18 @@ export default class PenseaMainPlugin extends Plugin {
       if (root === workspace.leftSplit) workspace.leftSplit.expand();
       if (root === workspace.rightSplit) workspace.rightSplit.expand();
       workspace.setActiveLeaf(leaf, { focus: true });
+    }
+  }
+
+  private async distill(file: TFile) {
+    const provider = this.llmProvider;
+    if (!provider) { promptForAISettings(this.app); return; }
+    try {
+      const page = await distillNote(this.app, this.settings, provider, file,
+        (current, proposed) => confirmWikiSummary(this.app, current, proposed));
+      await this.app.workspace.getLeaf("tab").openFile(page);
+    } catch (error) {
+      new Notice("Wiki 提炼提示：" + (error instanceof Error ? error.message : String(error)));
     }
   }
 

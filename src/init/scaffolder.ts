@@ -206,11 +206,6 @@ updated: ${new Date().toISOString().slice(0, 10)}
 
 > 由 Pensea 自动维护的内容索引
 
-## 概念
-
-## 实体
-
-## 来源
 `;
 
 const LOG_MD = `---

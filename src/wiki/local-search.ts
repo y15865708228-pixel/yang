@@ -9,7 +9,7 @@ const segmenterType = (Intl as unknown as {Segmenter?: new (lang: string, option
 const segmenter = segmenterType ? new segmenterType("zh", { granularity: "word" }) : null;
 const questionWords = /请问|请告诉我|请|可以|如何|什么|哪些|怎么|为什么|多少|这篇|这里|分别|是否|关于|有关|以及|一下|帮我|笔记里|知识库里|告诉我|有没有|的是|的|呢|吗/g;
 
-function frequencies(text: string): Frequencies {
+export function frequencies(text: string): Frequencies {
   const counts = new Map<string, number>();
   function add(term: string) { counts.set(term, (counts.get(term) ?? 0) + 1); }
   const normalized = text.normalize("NFKC").toLowerCase();

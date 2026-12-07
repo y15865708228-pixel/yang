@@ -9,9 +9,10 @@ export interface HealthGraph {
   assertCurrent: () => void;
 }
 
-function cachedReferences(cache: CachedMetadata): Set<string> {
+function cachedReferences(cache: CachedMetadata, external: boolean): Set<string> {
+  const propertyLinks = (cache.frontmatterLinks ?? []).filter(ref => !external || !/^wiki(?:\.|\[|$)/.test(ref.key));
   const refs = new Set<string>([...(cache.links ?? []), ...(cache.embeds ?? []),
-    ...(cache.frontmatterLinks ?? []), ...(cache.referenceLinks ?? [])].map(ref => ref.link));
+    ...propertyLinks, ...(cache.referenceLinks ?? [])].map(ref => ref.link));
   // Obsidian < 1.4 exposes frontmatter but has no frontmatterLinks cache.
   if (!cache.frontmatterLinks && cache.frontmatter) {
     const extract = (value: unknown) => {
@@ -20,7 +21,9 @@ function cachedReferences(cache: CachedMetadata): Set<string> {
         for (const match of value.matchAll(/!?\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g)) refs.add(match[1]);
       } else if (value && typeof value === "object") Object.values(value).forEach(extract);
     };
-    extract(cache.frontmatter);
+    for (const [name, value] of Object.entries(cache.frontmatter)) {
+      if (!external || name !== "wiki") extract(value);
+    }
   }
   return refs;
 }
@@ -52,19 +55,22 @@ export function collectHealthGraph(app: App, settings: PenseaSettings): HealthGr
     }
   }
 
-  // Include other resolved sources (e.g. canvas files) whenever Obsidian has indexed them.
+  // Wiki-to-Wiki edges and non-Markdown sources can use the resolved aggregate directly.
+  // External Markdown must distinguish authored links from the generated wiki property below.
   for (const [from, targets] of Object.entries(mc.resolvedLinks ?? {})) {
-    if (maintenance.has(from) || !app.vault.getAbstractFileByPath(from)) continue;
+    if (maintenance.has(from) || (!members.has(from) && from.toLowerCase().endsWith(".md")) ||
+      !app.vault.getAbstractFileByPath(from)) continue;
     for (const [to, count] of Object.entries(targets)) if (count > 0) recordEdge(from, to);
   }
   for (const file of files) {
     if (maintenance.has(file.path)) continue;
     const cache = mc.getFileCache(file);
     if (!cache) indexPending();
-    const refs = cachedReferences(cache);
+    const inWiki = members.has(file.path);
+    const refs = cachedReferences(cache, !inWiki);
     // The unresolved index also covers references without an individual occurrence on older hosts.
     const targetPaths = new Set([...refs].map(ref => parseLinktext(ref).path));
-    for (const link of Object.keys(mc.unresolvedLinks?.[file.path] ?? {})) {
+    for (const link of Object.keys(inWiki ? mc.unresolvedLinks?.[file.path] ?? {} : {})) {
       if (!targetPaths.has(link)) refs.add(link);
     }
     for (const ref of refs) {
@@ -87,7 +93,7 @@ export function collectHealthGraph(app: App, settings: PenseaSettings): HealthGr
   }
   for (const file of pages) {
     if (!referenced.has(file.path)) issues.push({ type: "orphan", severity: "info", page: file.path,
-      description: "没有来自其他笔记的入链。", suggestion: "若与现有内容有关，可从对应笔记链接到此页。" });
+      description: "尚无其他内容笔记引用此页。", suggestion: "独立速查页可直接保留。" });
   }
   const sourceVersions = new Map(files.filter(file => !maintenance.has(file.path))
     .map(file => [file, { path: file.path, time: file.stat.mtime, size: file.stat.size }]));

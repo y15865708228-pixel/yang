@@ -3,7 +3,7 @@ import type { LintIssue, PenseaSettings } from "../types";
 import type { LLMProvider } from "../llm/provider";
 import { collectHealthGraph } from "./health-graph";
 import { checkSemantic } from "./health-semantic";
-import { writeHealthReport } from "./health-report";
+import { hardIssueCount, writeHealthReport } from "./health-report";
 
 const pending = new WeakMap<App, Map<string, Promise<LintIssue[]>>>();
 
@@ -27,7 +27,7 @@ export function lintWiki(app: App, settings: PenseaSettings, provider?: LLMProvi
       semantic?.assertCurrent();
     });
     const issues = [...finalGraph.issues, ...(semantic?.issues ?? [])];
-    new Notice("Wiki 体检报告已更新，本次记录 " + issues.length + " 项问题。" +
+    new Notice("Wiki 体检报告已更新，" + hardIssueCount(issues) + " 项需要修复。" +
       (semantic?.failed ? "其中 " + semantic.failed + " 对语义检查未完成。" : ""));
     return issues;
   }).finally(() => jobs.delete(key));

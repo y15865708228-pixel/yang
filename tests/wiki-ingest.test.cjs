@@ -37,7 +37,7 @@ const entry = { exports: {} };
 compileFunction(build.outputFiles[0].text, ["module", "exports", "require"])(
   entry, entry.exports, name => name === "obsidian" ? obsidian : require(name),
 );
-const { processInbox, wikiAnswerText, queryWiki } = entry.exports;
+const { processInbox, distillNote, wikiAnswerText, queryWiki } = entry.exports;
 
 async function sandbox() {
   const root = new TFolder("", null), files = new Map([["", root]]);
@@ -120,7 +120,7 @@ test("concurrent inbox commands skip template-only notes, keep handwritten pages
   assert.ok(log.text.startsWith("手写日志简介"));
   assert.deepEqual(await ingest(), []);
   assert.equal(prompts.length, 2);
-  assert.equal(markers(index.text), 2);
+  for (const page of pages) assert.equal(index.text.split("[[" + page.path.slice(0, -3) + "]]").length - 1, 1);
   assert.equal(markers(log.text), 2);
 });
 
@@ -142,7 +142,7 @@ test("a failed move after indexing can be retried without a second provider call
   assert.deepEqual(records(vault), [published]);
   assert.ok(published.text.endsWith("这段需要保留。\n"));
   assert.deepEqual(properties(published).source, ["[[资料/研究/记录]]"]);
-  assert.equal(markers(index.text), 1);
+  assert.equal(index.text.split("[[" + published.path.slice(0, -3) + "]]").length - 1, 1);
   assert.equal(markers(log.text), 1);
 });
 
@@ -192,4 +192,117 @@ test("wiki queries hide note instructions and copy only visible, resolvable wiki
   assert.doesNotMatch(text, /\[\[未找到\]\]|\[\[Wiki-sibling\/外部\]\]|给作者的说明|invalid\.example/);
   assert.doesNotMatch(text, /我的问题|本地检索|混合检索|created_by:|---/);
   assert.deepEqual(vault.getMarkdownFiles().map(f => [f.path, f.text]), before);
+});
+
+test("distill/update leaves the original and its YAML in place; repeat is offline and updates preserve handwritten additions", async () => {
+  const {app,settings,provider,vault,prompts}=await sandbox();
+  await vault.createFolder("项目");
+  const original="---\r\ntype: 项目复盘\r\n# 这行说明属于原笔记\r\nstatus: 完成\r\n---\r\n## 经验\r\n交付时先核对证据。\r\n";
+  const source=await vault.create("项目/访谈复盘.md",original);
+  const initial=await distillNote(app,settings,provider,source);
+  assert.equal(source.path,"项目/访谈复盘.md");
+  assert.equal(source.text.replace(/^wiki:.*\r?\n/m,""),original);
+  assert.deepEqual(properties(source).wiki,["[[Wiki/访谈证据]]"]);
+  assert.doesNotMatch(source.text,/pensea_/);
+  assert.deepEqual(properties(initial).source,["[[项目/访谈复盘]]"]);
+  assert.equal(prompts.length,1);
+  initial.text+="\n## 我的补充\n手写案例。\n";
+  const all=()=>vault.getMarkdownFiles().map(f=>[f.path,f.text]);
+  const first=all();
+  assert.equal(await distillNote(app,settings,provider,source),initial);
+  assert.deepEqual(all(),first);
+  assert.equal(prompts.length,1);
+  source.text+="下次让访谈对象讲最近的一次行动。\r\n";
+  assert.equal(await distillNote(app,settings,provider,source),initial);
+  assert.equal(prompts.length,2);
+  assert.ok(initial.text.endsWith("\n## 我的补充\n手写案例。\n"));
+  assert.equal(records(vault).length,1);
+  assert.deepEqual(properties(source).wiki,["[[Wiki/访谈证据]]"]);
+});
+
+test("distill preserves a hand-edited generated summary unless its author accepts a replacement", async () => {
+  const {app,settings,provider,vault}=await sandbox();
+  const source=await vault.create("调查记录.md","用户选择了可解释的方案。");
+  const page=await distillNote(app,settings,provider,source);
+  page.text=page.text.replace("访谈优先验证实际经历。","这是我改过的摘要。");
+  const original=page.text;
+  source.text+="\n增加一条校对记录。";
+  await assert.rejects(distillNote(app,settings,provider,source,async before=>{
+    assert.equal(before,"这是我改过的摘要。");
+    return false;
+  }),/保留手写摘要/);
+  assert.equal(original,page.text);
+  assert.equal(await distillNote(app,settings,provider,source,async()=>true),page);
+  assert.match(page.text,/访谈优先验证实际经历。/);
+});
+
+test("extracting before processing the Inbox reuses the page and moves the source only in the second operation",async()=>{
+  const {app,settings,provider,vault,prompts,ingest}=await sandbox();
+  const source=await vault.create("Inbox/待归档.md","访谈议事的原始记录。");
+  const page=await distillNote(app,settings,provider,source);
+  assert.equal(source.path,"Inbox/待归档.md");
+  assert.equal((await ingest()).length,1);
+  assert.equal(source.path,"资料/研究/待归档.md");
+  assert.deepEqual(properties(page).source,["[[资料/研究/待归档]]"]);
+  assert.deepEqual(properties(source).wiki,["[[Wiki/访谈证据]]"]);
+  assert.equal(records(vault).length,1);
+  assert.equal(prompts.length,1);
+});
+
+test("source and Wiki renames recover bindings; duplicating a backlink cannot overwrite the other note's summary", async()=>{
+  const {app,settings,provider,vault}=await sandbox();
+  const source=await vault.create("记录.md","访谈的项目记录。");
+  const page=await distillNote(app,settings,provider,source);
+  const duplicate=await vault.create("副本.md",source.text);
+  await assert.rejects(distillNote(app,settings,provider,duplicate),/其他来源/);
+  duplicate.text="这个笔记只保留自己的信息。";
+  await app.fileManager.renameFile(source,"归档记录.md");
+  assert.equal(await distillNote(app,settings,provider,source),page);
+  assert.deepEqual(properties(page).source,["[[归档记录]]"]);
+  await app.fileManager.renameFile(page,"Wiki/回访.md");
+  assert.equal(await distillNote(app,settings,provider,source),page);
+  assert.deepEqual(properties(source).wiki,["[[Wiki/回访]]"]);
+});
+
+test("a name with Obsidian link syntax is rejected before a model request or vault write", async () => {
+  const { app, settings, provider, vault, prompts } = await sandbox();
+  const source = await vault.create("# 发票抬头.md", "开票前先确认公司名称。");
+  const before = vault.getMarkdownFiles().map(file => [file.path, file.text]);
+  await assert.rejects(distillNote(app, settings, provider, source), /双链保留字符/);
+  assert.deepEqual(vault.getMarkdownFiles().map(file => [file.path, file.text]), before);
+  assert.equal(prompts.length, 0);
+});
+
+test("an edited retry destination cannot relocate an Inbox note into templates or an unrelated folder", async () => {
+  const x = await sandbox();
+  x.settings.templatesPath = "模板";
+  const source = await x.vault.create("Inbox/复盘.md", "补充了本次交付的真实记录。");
+  const move = x.app.fileManager.renameFile;
+  x.app.fileManager.renameFile = async () => { throw Error("locked"); };
+  await x.ingest();
+  const [page] = records(x.vault);
+  const original = page.text;
+  x.app.fileManager.renameFile = move;
+  for (const folder of ["模板", "其他"]) {
+    page.text = original.replace(/^pensea_ingest_target: .*$/m, 'pensea_ingest_target: "' + folder + '/复盘.md"');
+    const snapshot = page.text;
+    assert.deepEqual(await x.ingest(), []);
+    assert.equal(source.path, "Inbox/复盘.md");
+    assert.equal(page.text, snapshot);
+  }
+});
+
+test("reusing a renamed source's old path cannot take its Wiki binding", async () => {
+  const { app, settings, provider, vault, prompts } = await sandbox();
+  const source = await vault.create("A.md", "原始项目留下的交付经验。");
+  const page = await distillNote(app, settings, provider, source);
+  await app.fileManager.renameFile(source, "B.md");
+  const replacement = await vault.create("A.md", "同名新项目，与之前的交付经验无关。");
+  assert.deepEqual(properties(source).wiki, ["[[Wiki/访谈证据]]"]);
+  assert.deepEqual(properties(page).source, ["[[A]]"]);
+  const snapshot = () => vault.getMarkdownFiles().map(file => [file.path, file.text]);
+  const frozen = snapshot();
+  await assert.rejects(distillNote(app, settings, provider, replacement), /多篇原笔记/);
+  assert.equal(prompts.length, 1);
+  assert.deepEqual(snapshot(), frozen);
 });

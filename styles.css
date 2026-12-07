@@ -593,6 +593,18 @@ body {
   gap: 8px;
   margin-bottom: 6px;
 }
+.pw-wiki-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+}
+.pw-wiki-preview-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pw-wiki-preview-details {
+  margin-block: 0.75em;
+}
 .pw-wiki-panel .pw-wiki-heading {
   margin: 0;
   font-size: .9em;

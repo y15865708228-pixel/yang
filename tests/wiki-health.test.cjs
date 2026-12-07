@@ -105,7 +105,8 @@ test("offline graph resolves cross-vault links, frontmatter, embeds, anchors and
   assert.ok(orphans.includes("Wiki/属性.md"));
   assert.ok(!orphans.includes("Wiki/index.md"));
   assert.deepEqual(v.reads, []);
-  assert.equal(reportIssueCount(v.text()), issues.length);
+  assert.equal(reportIssueCount(v.text()), 4);
+  assert.match(v.text(), /## 待关联参考页/);
 });
 
 test("zero issues refresh legacy CRLF report while preserving handwritten text, properties and edited generated sections", async () => {
@@ -120,7 +121,8 @@ test("zero issues refresh legacy CRLF report while preserving handwritten text, 
   f.body = f.body.replace("未发现问题。", "未发现问题。\r\n这是写在结果中的说明。") + "\r\n## 我自己的结论\r\n";
   v.add("Wiki/独立页.md");
   await lintWiki(v.app, v.settings);
-  assert.equal(reportIssueCount(f.body), 1);
+  assert.equal(reportIssueCount(f.body), 0);
+  assert.match(f.body, /info_count: 1/);
   assert.ok(f.body.includes("## 已保存的旧检查与批注"));
   assert.ok(f.body.includes("这是写在结果中的说明。"));
   const g = v.add("笔记/索引.md", "", { links: links("Wiki/独立页") });
@@ -166,7 +168,8 @@ test("explicit semantic check compares only related visible evidence, retains la
   const issues = await first;
   assert.equal(requests.length, 1);
   assert.deepEqual(issues.map(i => i.type), ["stale"]);
-  assert.equal(reportIssueCount(v.text()), 1);
+  assert.equal(reportIssueCount(v.text()), 0);
+  assert.match(v.text(), /## AI 待核对/);
   assert.ok(v.text().includes("核实保存期限"));
   const failed = await lintWiki(v.app, v.settings, { chat: async () => JSON.stringify([
     { type: "contradiction", a: "invented content", b: "invented content", description: "should never be printed" },
@@ -211,4 +214,23 @@ test("no related pairs means no provider calls", async () => {
   await lintWiki(v.app, v.settings, { chat: async () => { calls++; return "[]"; } });
   assert.equal(calls, 0);
   assert.match(v.text(), /没有可比较的相关正文/);
+});
+
+test("旧混合计数只读当前自动结构区的断链，保留用户批注中的行", () => {
+  const start = "<!-- pensea:health:structure " + "a".repeat(64) + " -->\n";
+  const old = "---\nissues_count: 48\n---\n" + start + "## 结构检查\n- 孤儿页 · [[一]]\n<!-- /pensea:health:structure -->\n- 断链 · [[旧批注]]";
+  assert.equal(reportIssueCount(old), 0);
+  assert.equal(reportIssueCount(old.replace("## 结构检查", "## 结构检查\n- 断链 · [[一]] — 目标标题不存在：#旧")), 1);
+  assert.equal(reportIssueCount("---\nissues_count: 48\n---\n手写旧检查"), 0);
+});
+
+test("来源笔记的 wiki 回链不掩盖待关联提示，手写正文引用仍然生效", async () => {
+  const v = vault();
+  v.add("Wiki/参考页.md");
+  const source = v.add("项目/来源.md", "", { frontmatterLinks: [{ link: "Wiki/参考页", key: "wiki.0" }] });
+  v.app.metadataCache.resolvedLinks[source.path] = { "Wiki/参考页.md": 1 };
+  const list = await lintWiki(v.app, v.settings);
+  assert.deepEqual(list.map(i => i.type), ["orphan"]);
+  source.cache.links = links("Wiki/参考页");
+  assert.deepEqual(await lintWiki(v.app, v.settings), []);
 });

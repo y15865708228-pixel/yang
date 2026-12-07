@@ -109,7 +109,7 @@ export async function generateWeeklyReport(
     `| Wiki 页面总数 | ${stats.wikiPagesTotal} |`,
     `| 复习完成 | ${stats.reviewsCompleted} |`,
     `| 待复习 | ${stats.reviewsDue} |`,
-    `| Lint 问题 | ${stats.lintIssues} |`,
+    `| Wiki 需要修复 | ${stats.lintIssues} |`,
     "",
     "## Sparks 灵感池",
     "",

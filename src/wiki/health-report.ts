@@ -18,7 +18,7 @@ function literal(text: string): string {
 function findings(issues: LintIssue[]): string {
   if (!issues.length) return "未发现问题。";
   const names: Record<LintIssue["type"], string> = {
-    orphan: "孤儿页", "missing-link": "断链", stale: "疑似过时", contradiction: "疑似矛盾", "data-gap": "待补充",
+    orphan: "参考页", "missing-link": "断链", stale: "疑似过时", contradiction: "疑似矛盾", "data-gap": "待补充",
   };
   return issues.map(issue => "- " + names[issue.type] + " · [[" + issue.page.replace(/\.md$/i, "") + "]] — " +
     literal(issue.description) + " " + literal(issue.suggestion)).join("\n");
@@ -44,27 +44,39 @@ async function replaceSection(source: string, name: Section, body: string, newli
 
 const frontmatter = /^(\uFEFF?---[ \t]*\r?\n)([\s\S]*?)(^(?:---|\.\.\.)[ \t]*\r?$)/m;
 
-function withCount(source: string, count: number, newline: string): string {
+function withCount(source: string, count: number, infoCount: number, newline: string): string {
   const header = frontmatter.exec(source);
   if (!header || header.index !== 0) {
     if (/^\uFEFF?---[ \t]*\r?\n/.test(source)) throw new Error("体检报告的属性区未闭合，请检查后重试。");
     const bom = source.startsWith("\uFEFF") ? "\uFEFF" : "";
-    return bom + ["---", "type: lint-report", "issues_count: " + count, "---", ""].join(newline) + source.slice(bom.length);
+    return bom + ["---", "type: lint-report", "report_schema: 2", "issues_count: " + count, "info_count: " + infoCount, "---", ""].join(newline) + source.slice(bom.length);
   }
-  const region = header[2];
-  const numeric = /^(issues_count:[ \t]*)\d+([ \t]*(?:#.*)?)(?=\r?$)/gm;
-  const matches = [...region.matchAll(/^issues_count[ \t]*:/gm)];
-  if (matches.length > 1 || (matches.length && !numeric.test(region))) {
-    throw new Error("体检报告的问题数属性存在冲突，请核对 issues_count 后重试。");
+  let region = header[2];
+  for (const [key, value] of Object.entries({ issues_count: count, info_count: infoCount, report_schema: 2 })) {
+    const matches = [...region.matchAll(new RegExp("^" + key + "[ \\t]*:", "gm"))];
+    const numeric = new RegExp("^(" + key + ":[ \\t]*)\\d+([ \\t]*(?:#.*)?)(?=\\r?$)", "m");
+    if (matches.length > 1 || (matches.length && !numeric.test(region))) {
+      throw new Error("体检报告属性存在冲突，请核对 " + key + " 后重试。");
+    }
+    region = matches.length ? region.replace(numeric, (_matched: string, prefix: string, rest: string) => prefix + value + rest) :
+      region + key + ": " + value + newline;
   }
-  const updated = matches.length ? region.replace(numeric, (_matched: string, key: string, rest: string) => key + count + rest) : region + "issues_count: " + count + newline;
-  return header[1] + updated + header[3] + source.slice(header[0].length);
+  return header[1] + region + header[3] + source.slice(header[0].length);
+}
+
+export function hardIssueCount(issues: LintIssue[]): number {
+  return issues.filter(issue => issue.type === "missing-link").length;
 }
 
 /** Read the just-written count without waiting for Obsidian's asynchronous metadata refresh. */
 export function reportIssueCount(text: string): number {
   const header = frontmatter.exec(text);
   if (!header || header.index !== 0) return 0;
+  if (!/^report_schema:[ \t]*2[ \t]*(?:#.*)?\r?$/m.test(header[2])) {
+    // Version 0.2.0 combined suggestions and actual broken links in issues_count.
+    const generated = /^<!-- pensea:health:structure [a-f\d]{64} -->\r?\n([\s\S]*?)^<!-- \/pensea:health:structure -->\r?$/m.exec(text);
+    return generated ? [...generated[1].matchAll(/^- 断链 · \[\[/gm)].length : 0;
+  }
   const count = /^issues_count:[ \t]*(\d+)[ \t]*(?:#.*)?\r?$/m.exec(header[2]);
   return count ? Number(count[1]) : 0;
 }
@@ -78,17 +90,19 @@ export async function writeHealthReport(
   const status = !semantic ? "本次仅检查结构。历史语义结果单列，不计入本次问题数。" :
     "本次语义检查：相关候选 " + semantic.possible + " 对，完成 " + attempted + " 对，失败 " + semantic.failed +
     " 对。未覆盖 " + (semantic.possible - semantic.selected) + " 对。";
-  const structure = ["## 结构检查", "", date + " · 检查 " + pages + " 个 Wiki 内容页。", "",
-    findings(structural), "", status];
+  const broken = structural.filter(issue => issue.type === "missing-link");
+  const references = structural.filter(issue => issue.type === "orphan");
+  const structure = ["## 需要修复（" + broken.length + "）", "", date + " · 检查 " + pages + " 个 Wiki 内容页。", "",
+    findings(broken), "", "## 待关联参考页（" + references.length + "）", "",
+    references.length ? findings(references) : "所有页面均有关联。", "", status];
   // A failed pair is unknown. Keep the last completed semantic section and show confirmed findings from this attempt separately.
-  if (semantic?.failed) structure.push("语义检查未完成，以下仅列成功核实的问题。", ...(semantic.issues.length ? [findings(semantic.issues)] : []));
-  const count = structural.length + (semantic?.issues.length ?? 0);
-  const semanticText = semantic && !semantic.failed ? ["## 最近一次完成的语义检查", "", date + " · 已核对 " +
+  if (semantic?.failed) structure.push("", "## AI 待核对（部分结果）", "语义检查未完成。", ...(semantic.issues.length ? [findings(semantic.issues)] : []));
+  const semanticText = semantic && !semantic.failed ? ["## AI 待核对", "", date + " · 已核对 " +
     attempted + " 对；候选共 " + semantic.possible + " 对。", "",
     attempted ? findings(semantic.issues) : "没有可比较的相关正文。"].join("\n") : null;
   async function render(previous: string) {
     const newline = previous.includes("\r\n") ? "\r\n" : "\n";
-    let text = withCount(previous, count, newline);
+    let text = withCount(previous, broken.length, references.length, newline);
     let archive = "";
     if (!previous.includes("pensea:health:") && previous.trim() !== "# Wiki 体检报告") {
       // Earlier reports have no ownership markers. Keep the entire old body verbatim below the current result.

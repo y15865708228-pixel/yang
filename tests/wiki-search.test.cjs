@@ -336,7 +336,7 @@ test("侧栏离线搜索保留输入节点、顺序展示最多五项，清除�
   assert.equal(results.children[0].text, "潮汐-0");
   await results.children[0].click();
   assert.equal(opened.at(-1), pages[0].path);
-  const report = await app.vault.create("Wiki/lint-report.md", "---\nissues_count: 2\n---\n");
+  const report = await app.vault.create("Wiki/lint-report.md", "---\nreport_schema: 2\nissues_count: 2\n---\n");
   panel.refresh(pages);
   await new Promise(resolve => setImmediate(resolve));
   await section.find("button", "上次体检有 2 项问题").click();
@@ -361,7 +361,7 @@ test("标题索引直达当前目录，仅非零报告可点；过期读取不�
   const folder = "资料/知识库";
   await app.vault.create("Wiki/index.md", "原目录索引");
   const index = await app.vault.create(folder + "/index.md", "新索引");
-  const report = await app.vault.create(folder + "/lint-report.md", "---\nissues_count: 1\n---\n");
+  const report = await app.vault.create(folder + "/lint-report.md", "---\nreport_schema: 2\nissues_count: 1\n---\n");
   plugin.settings.wikiPath = folder;
   panel.refresh([]);
   await new Promise(resolve => setImmediate(resolve));

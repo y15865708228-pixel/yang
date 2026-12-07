@@ -3,6 +3,7 @@ import { App, Notice, TFile, normalizePath } from "obsidian";
 import type { PenseaPlugin } from "../types";
 import { reportIssueCount } from "../wiki/health-report";
 import { isSearchablePage, searchLocalWiki } from "../wiki/local-search";
+import { WikiOrganizeModal } from "../wiki/organize-modal";
 import { WikiChatModal } from "../wiki/wiki-chat-modal";
 
 /** Keep the editable DOM node alive across dashboard refreshes, including IME composition. */
@@ -21,7 +22,10 @@ export class WikiPanel {
     const panel = parent.createEl("section", { cls: "pw-wiki-panel", attr: { "aria-label": "Wiki 知识库" } });
     const header = panel.createDiv({ cls: "pw-wiki-header" });
     header.createEl("h3", { cls: "pw-wiki-heading", text: "Wiki 知识库" });
-    header.createEl("button", { cls: "pw-wiki-index", text: "索引", attr: { "aria-label": "打开 Wiki 索引" } })
+    const actions = header.createDiv({ cls: "pw-wiki-header-actions" });
+    actions.createEl("button", { cls: "pw-wiki-index", text: "整理", attr: { "aria-label": "整理 Wiki 目录与关联" } })
+      .addEventListener("click", () => new WikiOrganizeModal(this.app, this.plugin).open());
+    actions.createEl("button", { cls: "pw-wiki-index", text: "索引", attr: { "aria-label": "打开 Wiki 索引" } })
       .addEventListener("click", uiAction(() => this.openIndex()));
     const row = panel.createDiv({ cls: "pw-wiki-search-row" });
     this.input = row.createEl("input", { cls: "pw-wiki-input", type: "text",
