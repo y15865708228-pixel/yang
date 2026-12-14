@@ -306,3 +306,39 @@ test("reusing a renamed source's old path cannot take its Wiki binding", async (
   assert.equal(prompts.length, 1);
   assert.deepEqual(snapshot(), frozen);
 });
+
+test("distill refuses a generic or unrelated reused legacy source before sending any text", async () => {
+  for (const name of ["未命名", "Untitled 2", "旧档案"]) {
+    const { app, settings, provider, vault, prompts } = await sandbox();
+    const source = await vault.create("Inbox/" + name + ".md", "新的 PDF 签章工具需要保留页面布局与预览记录。");
+    const page = await vault.create("Wiki/有氧运动.md", '---\ncreated_by: "waves"\nsource: "' + source.path +
+      '"\n---\n# 有氧运动\n中等强度有氧运动的目标心率和运动频率。\n\n## 来源\n- [[运动]]\n');
+    const before = [source.text, page.text];
+    await assert.rejects(distillNote(app, settings, provider, source, async () => true), /来源/);
+    assert.equal(prompts.length, 0);
+    assert.deepEqual([source.text, page.text], before);
+  }
+});
+
+test("updating a generated page reconnects a self link in its source section", async () => {
+  const { app, settings, provider, vault, prompts } = await sandbox();
+  const source = await vault.create("访谈笔记.md", "访谈应关注真实行为和最近一次实际经历。");
+  const page = await distillNote(app, settings, provider, source);
+  page.text = page.text.replace("## 来源\n\n[[访谈笔记]]", "## 来源\n\n- [[Wiki/访谈证据|现场补记]]");
+  assert.match(page.text, /现场补记/);
+  await distillNote(app, settings, provider, source);
+  assert.ok(page.text.includes("## 来源\n\n- [[访谈笔记|现场补记]]"));
+  assert.equal(prompts.length, 1);
+});
+
+test("updating a legacy page uses its actual path to replace self links", async () => {
+  const { app, settings, provider, vault } = await sandbox();
+  const body = "访谈应关注真实行为和最近一次实际经历。";
+  const source = await vault.create("访谈笔记.md", body);
+  const old = await vault.create("Wiki/现场.md",
+    '---\nsource: "访谈笔记.md"\n---\n# 现场\n' + body + '\n\n## 来源\n- [[Wiki/现场|记录]]\n');
+  const page = await distillNote(app, settings, provider, source, async () => true);
+  assert.equal(page, old);
+  assert.deepEqual(properties(page).source, ["[[访谈笔记]]"]);
+  assert.ok(page.text.includes("## 来源\n- [[访谈笔记|记录]]"));
+});

@@ -1,4 +1,5 @@
 import { App, TFile, normalizePath, requireApiVersion } from "obsidian";
+import { isGenericName } from "../editor/auto-title";
 import { ensureFolder, hasEditorConflict, recordCleanEditorRefresh } from "../init/templates";
 
 export interface WikiEdit {
@@ -14,6 +15,14 @@ export interface WikiChange {
 }
 
 const jobs = new WeakMap<App, Promise<void>>();
+
+// Only generic names can trigger background naming. A new object also invalidates
+// callbacks queued before the write, including model replies still in flight.
+const titleVersions = new WeakMap<TFile, { writing?: boolean; after?: string }>();
+
+export function wikiWriteVersion(file: TFile) {
+  return titleVersions.get(file);
+}
 
 export function safeNotePath(path: string): boolean {
   return path.endsWith(".md") && path === normalizePath(path) && !path.includes(":") &&
@@ -46,7 +55,8 @@ async function writeOne(app: App, change: WikiChange) {
     const slash = path.lastIndexOf("/");
     if (slash >= 0) await ensureFolder(app, path.slice(0, slash));
     if (app.vault.getAbstractFileByPath(path)) throw conflict(path);
-    await app.vault.create(path, after);
+    const created = await app.vault.create(path, after);
+    if (created instanceof TFile && isGenericName(created.basename)) titleVersions.set(created, { after });
     return;
   }
   const file = app.vault.getAbstractFileByPath(path);
@@ -61,23 +71,29 @@ async function writeOne(app: App, change: WikiChange) {
     }
     return;
   }
+  const previous = titleVersions.get(file);
+  const marker = { writing: true, after };
   let undoRefresh: (() => void) | undefined;
   try {
     await app.vault.process(file, current => {
       if (file.path !== path || app.vault.getAbstractFileByPath(path) !== file ||
           current !== before || hasEditorConflict(app, file, current)) throw conflict(path);
       undoRefresh = recordCleanEditorRefresh(app, file, current, after);
+      if (isGenericName(file.basename)) titleVersions.set(file, marker);
       return after;
     });
   } catch (error) {
     undoRefresh?.();
+    if (titleVersions.get(file) === marker) titleVersions.set(file, previous ?? {});
     throw error;
+  } finally {
+    marker.writing = false;
   }
 }
 
 /** Serialize vault writes, compare each preimage again at commit, and undo only our own changes. */
 export function applyWikiEdits(app: App, input: readonly WikiChange[], assertCurrent?: () => void,
-  beforeWrite?: () => Promise<void>): Promise<void> {
+  beforeWrite?: () => Promise<void | (() => Promise<void>)>): Promise<void> {
   const edits = input.filter(e => e.before !== e.after);
   const run = async () => {
     if (!edits.length) return;
@@ -85,13 +101,15 @@ export function applyWikiEdits(app: App, input: readonly WikiChange[], assertCur
     for (const edit of edits) {
       if (!safeNotePath(edit.path) || seen.has(edit.path)) throw new Error("整理计划含无效或重复路径：" + edit.path);
       seen.add(edit.path);
-      await assertBefore(app, edit);
+      const file = app.vault.getAbstractFileByPath(edit.path);
+      if (file instanceof TFile && isGenericName(file.basename)) titleVersions.set(file, { ...titleVersions.get(file) });
     }
+    for (const edit of edits) await assertBefore(app, edit);
     assertCurrent?.();
-    await beforeWrite?.();
-    assertCurrent?.();
+    const undoBackup = await beforeWrite?.();
     const written: WikiChange[] = [];
     try {
+      assertCurrent?.();
       for (const edit of edits) {
         await writeOne(app, edit);
         written.push(edit);
@@ -103,6 +121,8 @@ export function applyWikiEdits(app: App, input: readonly WikiChange[], assertCur
         catch { conflicts.push(item.path); }
       }
       if (conflicts.length) throw new Error("写入中断，有新编辑的文件已保留，请核对：" + conflicts.join("、"));
+      // Keep the new snapshot if rollback was incomplete. Otherwise keep the previous undo point.
+      await undoBackup?.();
       throw error;
     }
   };

@@ -16,6 +16,7 @@ import { distillNote, processInbox } from "./wiki/ingest";
 import { WikiChatModal } from "./wiki/wiki-chat-modal";
 import { openWikiSource, WIKI_SOURCE_ACTION } from "./wiki/source-link";
 import { WikiOrganizeModal, confirmWikiSummary } from "./wiki/organize-modal";
+import { wikiWriteVersion } from "./wiki/wiki-changes";
 import { lintWiki } from "./wiki/lint";
 import { collectWeeklyStats, generateWeeklyReport } from "./weekly/weekly-report";
 import { buildEmbeddingIndex, updateEmbeddingIndex, invalidateEmbeddingWork } from "./wiki/embedding-index";
@@ -412,6 +413,10 @@ export default class PenseaMainPlugin extends Plugin {
       pendingTitles.delete(file);
       if (!eligible() || autoTitledFiles.has(file)) return;
       try {
+        // A delayed modify event can arrive after Vault.process has resolved.
+        const written = wikiWriteVersion(file)?.after;
+        if (written !== undefined && await this.app.vault.read(file) === written) return;
+        if (!eligible()) return;
         const title = await autoTitleFile(this.app, file, provider, eligible);
         if (title) {
           autoTitledFiles.add(file);
@@ -428,12 +433,15 @@ export default class PenseaMainPlugin extends Plugin {
     this.registerEvent(this.app.vault.on("modify", file => {
       if (!this.llmProvider || !(file instanceof TFile) || file.extension !== "md" ||
           !isGenericName(file.basename) || autoTitledFiles.has(file)) return;
+      window.clearTimeout(pendingTitles.get(file));
+      pendingTitles.delete(file);
+      const version = wikiWriteVersion(file);
+      if (version?.writing) return;
       const provider = this.llmProvider;
       const path = file.path;
-      const eligible = () => this.llmProvider === provider && file.path === path &&
+      const eligible = () => this.llmProvider === provider && file.path === path && wikiWriteVersion(file) === version &&
         !isWikiFile(path, this.settings.templatesPath) && this.app.vault.getAbstractFileByPath(path) === file;
       if (!eligible()) return;
-      window.clearTimeout(pendingTitles.get(file));
       pendingTitles.set(file, window.setTimeout(() => { void runAutoTitle(file, provider, eligible); }, 10_000));
     }));
   }

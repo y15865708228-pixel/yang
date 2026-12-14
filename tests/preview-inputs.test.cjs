@@ -47,3 +47,16 @@ test("template date formatting type-checks when the reviewer has no host Moment 
   assert.ok(simulated, "Expected the compiler to read the host Moment fixture");
   assert.deepEqual(errors, []);
 });
+
+test("the bundled plugin graph imports no Node runtime modules", () => {
+  const { buildSync } = require("esbuild");
+  const { isBuiltin } = require("node:module");
+  const result = buildSync({
+    absWorkingDir: resolve(__dirname, ".."), entryPoints: ["src/main.ts"],
+    write: false, bundle: true, minify: true, format: "cjs", platform: "browser",
+    packages: "external", loader: { ".md": "text" }, metafile: true,
+  });
+  const deps = Object.values(result.metafile.outputs).flatMap(o => o.imports.map(i => i.path));
+  assert.ok(deps.includes("obsidian"));
+  assert.deepEqual(deps.filter(isBuiltin), []);
+});

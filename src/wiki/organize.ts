@@ -1,12 +1,14 @@
-import { replaceSourceLinks } from "./markdown-sections";
 import { App, TFile, normalizePath } from "obsidian";
+import { isGenericName } from "../editor/auto-title";
+import { relationValues } from "../init/note-properties";
 import type { LLMProvider } from "../llm/provider";
 import type { PenseaSettings } from "../types";
 import { isRecord } from "../utils/records";
 import { buildCatalog, textHash } from "./catalog";
-import { addRelations, canAddRelation, evidenceBody, intersection, makeTopicPage, topicPairs, words } from "./relations";
+import { addRelations, canAddRelation, intersection, makeTopicPage, topicPairs, words } from "./relations";
 import type { Pair, TopicPage } from "./relations";
-import { appendWikiBacklink, isBacklinkPath, setWikiField, sourceBacklink, wikiFieldTarget } from "./wiki-fields";
+import { matchedSource, syncSourceLinks } from "./wiki-binding";
+import { appendWikiBacklink, isBacklinkPath, readWikiFields, setWikiField, sourceBacklink, wikiFieldTarget } from "./wiki-fields";
 import { isWikiContentPage, isWikiFile } from "./wiki-path";
 
 export interface WikiOrganizationPlan {
@@ -73,28 +75,22 @@ function originOf(page: TopicPage) {
   return { ref, path: normalizePath(ref.replace(/\.md$/i, "") + ".md"), raw };
 }
 
-function repairSourceSection(note: string, oldPath: string, raw: string, link: string): string {
-  const part = oldPath.split("/").pop() ?? "";
-  const possible = new Set([raw, "[[" + oldPath.replace(/\.md$/i, "") + "]]", "[[" + part.replace(/\.md$/i, "") + "]]"]);
-  return replaceSourceLinks(note, possible, link);
-}
-
-function matchedSource(page: TopicPage, source: string): boolean {
-  const body = evidenceBody(source).slice(0, 60000);
-  if (!page.summary.trim() || !body.trim()) return false;
-  const tokens = words(body);
-  const common = intersection(page.evidence, tokens);
-  const other = common.filter(w => !page.labels.has(w));
-  const coverage = common.length / Math.max(1, page.evidence.size);
-  return other.length >= 2 && ((common.length >= 4 && coverage >= 0.18) ||
-    (other.length >= 7 && coverage >= 0.14));
-}
-
 interface PendingText { before: string | null; after: string }
 async function planSources(app: App, settings: PenseaSettings, pages: TopicPage[], files: TFile[], texts: Map<string, PendingText>, states: State[], plan: WikiOrganizationPlan) {
   const eligible = files.filter(f => !isWikiFile(f.path, settings.wikiPath) && !(settings.templatesPath && isWikiFile(f.path, settings.templatesPath)));
   const lookup = new Map<string, TFile[]>();
+  // If the original was renamed, its wiki property can still disambiguate a reused path.
+  const owners = new Map<TFile, Set<TFile>>();
   for (const file of eligible) {
+    const wiki: unknown = app.metadataCache.getFileCache?.(file)?.frontmatter?.wiki;
+    for (const value of Array.isArray(wiki) ? wiki : [wiki]) {
+      if (typeof value !== "string") continue;
+      const target = wikiFieldTarget(app, value, file.path);
+      if (!target) continue;
+      const notes = owners.get(target) ?? new Set<TFile>();
+      notes.add(file);
+      owners.set(target, notes);
+    }
     const key = file.basename.normalize("NFKC").toLowerCase();
     const bucket = lookup.get(key) ?? []; bucket.push(file); lookup.set(key, bucket);
   }
@@ -106,15 +102,20 @@ async function planSources(app: App, settings: PenseaSettings, pages: TopicPage[
       plan.unresolvedSources++;
       return [];
     }
+    const name = (orig.path.split("/").pop() ?? "").slice(0, -3).normalize("NFKC").trim();
+    // A new Untitled note can reuse an old Inbox path exactly.
+    if (isGenericName(name)) {
+      plan.unresolvedSources++; plan.details.push("泛用文件名，来源待核对 · " + page.title);
+      return [];
+    }
     const direct = orig.raw.startsWith("[[") ? wikiFieldTarget(app, orig.raw, page.file.path) : app.vault.getAbstractFileByPath(orig.path);
-    const name = (orig.path.split("/").pop() ?? "").slice(0, -3);
-    const list = lookup.get(name.normalize("NFKC").toLowerCase());
+    const list = lookup.get(name.toLowerCase());
     const exists = direct instanceof TFile && eligible.includes(direct);
     // A broken or external link written by a user never enters the automatic repair queue.
     const oldInbox = !exists && !orig.raw.startsWith("[[") && [settings.inboxPath, "0-Inbox"].some(folder => folder && orig.path.startsWith(normalizePath(folder) + "/")) &&
       typeof page.fields.created_by === "string" && ["waves", "pensea"].includes(page.fields.created_by.toLowerCase());
     if (!exists && (!oldInbox || list?.length !== 1)) {
-      if (!exists) { plan.unresolvedSources++; plan.details.push("来源待核对 · " + page.title); }
+      plan.unresolvedSources++; plan.details.push("来源待核对 · " + page.title);
       return [];
     }
     const file = exists ? direct : list?.[0];
@@ -124,17 +125,30 @@ async function planSources(app: App, settings: PenseaSettings, pages: TopicPage[
   for (const item of proposals) claims.set(item.file.path, (claims.get(item.file.path) ?? 0) + 1);
   for (const { page, file, orig, exists } of proposals) {
     if ((claims.get(file.path) ?? 0) > 1) { plan.unresolvedSources++; plan.details.push("同一原文有多个候选 Wiki · " + page.title); continue; }
+    const linked = owners.get(page.file);
+    if (linked && (linked.size > 1 || !linked.has(file))) {
+      plan.unresolvedSources++; plan.details.push("其他原文已指向此 Wiki · " + page.title); continue;
+    }
     const state = inputState(file);
     const before = await app.vault.read(file); verified(app, state); states.push(state);
-    if (!exists && !matchedSource(page, before)) {
-      plan.unresolvedSources++; plan.details.push("仅同名，正文依据不足 · " + page.title); continue;
-    }
     const entry = texts.get(page.file.path);
     let next = entry?.after ?? page.original;
     try {
+      const reciprocal = orig.raw.startsWith("[[") && relationValues(readWikiFields(before).wiki)
+        .some(value => wikiFieldTarget(app, value, file.path) === page.file);
+      if (!reciprocal && !matchedSource(page, before)) {
+        plan.unresolvedSources++; plan.details.push("仅同名，正文依据不足 · " + page.title); continue;
+      }
       const link = sourceBacklink(app, file.path);
-      if (!exists || !orig.raw.startsWith("[[")) next = setWikiField(next, "source", [link]);
-      next = repairSourceSection(next, orig.path, orig.raw, link);
+      if (!orig.raw.startsWith("[[")) next = setWikiField(next, "source", [link]);
+      const previous = new Set([orig.raw]);
+      // A previous run may already have corrected the property but left the old body link.
+      for (const folder of [settings.inboxPath, "0-Inbox"]) {
+        if (!folder) continue;
+        const old = normalizePath(folder + "/" + file.basename + ".md");
+        if (!app.vault.getAbstractFileByPath(old)) previous.add("[[" + old + "]]");
+      }
+      next = syncSourceLinks(app, page.file, next, previous, link);
       const back = appendWikiBacklink(app, file, before, page.file);
       if (back !== before || next !== (entry?.after ?? page.original)) {
         if (back !== before) texts.set(file.path, { before, after: back });

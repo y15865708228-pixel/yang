@@ -139,3 +139,104 @@ test("closing a running preview stops subsequent AI requests and discards the pe
   await assert.rejects(previewWikiOrganization(x.app, settings, provider, undefined, checkPreview), /预览已关闭/);
   assert.equal(calls, 1); assert.equal(x.index.text, before);
 });
+
+test("generic original names are never adopted, even at the exact path or with matching text", async () => {
+  for (const name of ["未命名", "未命名 1", "Untitled-2", "UNTITLED", "123456"]) {
+    for (const folder of ["0-Inbox", "项目"]) {
+      const x = vault();
+      const raw = "0-Inbox/" + name + ".md";
+      const pageText = page("有氧运动", "健康", common + "\n\n## 来源\n- [[运动]]", 'source: "' + raw + '"\n');
+      const aerobic = x.add("知识/有氧运动.md", pageText);
+      const fresh = x.add(folder + "/" + name + ".md", common);
+      const plan = await x.plan();
+      assert.equal(plan.unresolvedSources, 1, raw);
+      assert.ok(!plan.edits.some(e => e.path === fresh.path));
+      x.write(plan);
+      assert.equal(fresh.text, common);
+      assert.ok(aerobic.text.includes('source: "' + raw + '"'));
+      assert.match(aerobic.text, /## 来源\n- \[\[运动\]\]/);
+    }
+  }
+});
+
+test("reused legacy paths and one-way links require evidence, reciprocal bindings survive edits", async () => {
+  const x = vault();
+  const unrelated = "独立的 PDF 盖章工具页面布局，字体与操作记录。";
+  const replacement = x.add("Inbox/海岸探头实测.md", unrelated);
+  const plan = await x.plan();
+  assert.equal(plan.repairedSources, 0);
+  assert.equal(plan.unresolvedSources, 1);
+  x.write(plan);
+  assert.equal(replacement.text, unrelated);
+  assert.ok(x.primary.text.includes('source: "Inbox/海岸探头实测.md"'));
+  x.primary.text = x.primary.text.replace('"Inbox/海岸探头实测.md"', '["[[项目/海岸探头实测|笔记]]"]');
+  x.source.text = unrelated;
+  x.add("项目/已改名.md", '---\nwiki: ["[[知识/海岸传感器维护]]"]\n---\n' + common);
+  const stale = await x.plan();
+  assert.equal(stale.unresolvedSources, 1);
+  assert.equal(stale.repairedSources, 0);
+  assert.ok(!stale.edits.some(edit => edit.path === x.source.path));
+  x.files.delete("项目/已改名.md");
+  x.files.delete(replacement.path);
+  x.source.text = '---\nwiki: ["[[知识/海岸传感器维护]]"]\n---\n' + unrelated;
+  const manual = await x.plan();
+  assert.equal(manual.repairedSources, 1);
+  x.write(manual);
+  assert.match(x.source.text, /wiki: \["\[\[知识\/海岸传感器维护\]\]"\]/);
+  assert.ok(x.primary.text.includes('source: ["[[项目/海岸探头实测|笔记]]"]'));
+  assert.deepEqual((await x.plan()).edits, []);
+});
+
+test("legacy self references and stale source targets follow YAML without changing aliases, annotations or examples", async () => {
+  const x = vault();
+  const self = "[[知识/海岸传感器维护]]";
+  const old = "[[Inbox/海岸探头实测.md|现场记录]]";
+  const source = "[[项目/海岸探头实测]]";
+  const hidden = ["- [[其他/海岸探头实测]]", "- [[其他说明]]", "- ![[知识/海岸传感器维护]]",
+    "~~~", self, "~~~", "%%", self, "%%", "<!-- " + self + " -->", "    " + self, "## 我的补充", self].join("\r\n");
+  const original = ["## 来源", "- " + self, "- " + old + " （请复查）", "- [[海岸传感器维护|原文]]",
+    "- [[知识/海岸传感器维护|备注 \x60原样保留\x60]]", "- [[知识/海岸传感器维护|%%保留%%]]",
+    "示例 \x60" + self + "\x60，原文 " + self, hidden].join("\r\n");
+  x.primary.text = x.primary.text.replace("## 来源\n- [[海岸探头实测]]", original);
+  x.write(await x.plan());
+  assert.ok(x.primary.text.includes('source: ["' + source + '"]'));
+  assert.ok(x.primary.text.includes(["## 来源", "- " + source, "- [[项目/海岸探头实测|现场记录]] （请复查）",
+    "- [[项目/海岸探头实测|原文]]", "- [[项目/海岸探头实测|备注 \x60原样保留\x60]]", "- [[项目/海岸探头实测|%%保留%%]]",
+    "示例 \x60" + self + "\x60，原文 " + source, hidden].join("\r\n")));
+  assert.deepEqual((await x.plan()).edits, []);
+});
+
+test("already resolved short references to an unrelated namesake stay intact", async () => {
+  const x = vault();
+  const other = x.add("知识/海岸探头实测.md", page("其他资料", "参考", "这里保存的是另一本手册。"));
+  x.app.metadataCache.getFirstLinkpathDest = name => name === other.basename ? other : null;
+  const plan = await x.plan();
+  assert.equal(plan.restoredSources, 1);
+  x.write(plan);
+  assert.match(x.primary.text, /## 来源\n- \[\[海岸探头实测\]\]/);
+  assert.ok(x.primary.text.includes('source: ["[[项目/海岸探头实测]]"]'));
+  assert.deepEqual((await x.plan()).edits, []);
+});
+
+test("an already repaired source property still repairs the legacy Inbox link and exact self link in the body", async () => {
+  const x = vault();
+  const note = x.add("知识/有效沟通.md", page("有效沟通", "沟通", common +
+    "\n\n## 来源\n- [[知识/有效沟通]]\n- [[0-Inbox/有效沟通]]", 'source: ["[[资源/有效沟通]]"]\n'));
+  x.add("资源/有效沟通.md", common);
+  x.write(await x.plan());
+  assert.ok(note.text.includes("## 来源\n- [[资源/有效沟通]]\n- [[资源/有效沟通]]"));
+  assert.deepEqual((await x.plan()).edits, []);
+});
+
+test("a surviving backlink prevents a similar replacement at the old path from claiming a Wiki page", async () => {
+  const x = vault();
+  const renamed = x.add("项目/新文件名.md", '---\nwiki: ["[[知识/海岸传感器维护]]"]\n---\n' + common);
+  x.app.metadataCache.getFileCache = f => f === renamed
+    ? { frontmatter: { wiki: ["[[知识/海岸传感器维护]]"] } } : null;
+  const replacement = x.add("Inbox/海岸探头实测.md", common);
+  const plan = await x.plan();
+  assert.equal(plan.repairedSources, 0);
+  assert.equal(plan.unresolvedSources, 1);
+  assert.ok(plan.details.some(line => line.includes("其他原文已指向")));
+  assert.ok(!plan.edits.some(e => e.path === replacement.path || e.path === renamed.path));
+});

@@ -1,15 +1,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs/promises");
-const os = require("node:os");
 const path = require("node:path");
 const { compileFunction } = require("node:vm");
 const { buildSync } = require("esbuild");
 
-class FileSystemAdapter {
-  constructor(root) { this.root = root; }
-  getBasePath() { return this.root; }
-}
 class TFile {
   constructor(name, text) { this.path = name; this.text = text; }
 }
@@ -21,14 +15,26 @@ const bundle = buildSync({
   supported: { "dynamic-import": false }, external: ["obsidian"],
 }).outputFiles[0].text;
 
-function harness(home, vaultRoot, desktop = true, modern = true) {
-  const obsidian = { TFile, FileSystemAdapter, Modal: class {}, MarkdownView: class {},
-    Platform: { isDesktop: desktop, isDesktopApp: desktop }, normalizePath: path.posix.normalize, requireApiVersion: () => modern };
+function harness(vaultName = "copy", modern = true) {
+  const obsidian = { TFile, Modal: class {}, MarkdownView: class {},
+    normalizePath: path.posix.normalize, requireApiVersion: () => modern };
   const entry = { exports: {} };
-  compileFunction(bundle, ["module", "exports", "require"])(entry, entry.exports, name =>
-    name === "obsidian" ? obsidian : name === "os" ? {platform: () => "linux", homedir: () => home} : require(name));
+  compileFunction(bundle, ["module", "exports", "require"])(entry, entry.exports, name => {
+    assert.equal(name, "obsidian");
+    return obsidian;
+  });
+  const data = { srsData: { card: 2 }, llm: { model: "test" } };
+  const plugin = {
+    async readPluginData() { return structuredClone(data); },
+    async updatePluginData(update) {
+      const next = structuredClone(data);
+      if (await update(next) === false) return;
+      for (const key of Object.keys(data)) delete data[key];
+      Object.assign(data, structuredClone(next));
+    },
+  };
   const files = new Map();
-  const app = { vault: { adapter: new FileSystemAdapter(vaultRoot),
+  const app = { vault: { getName: () => vaultName,
     getAbstractFileByPath: name => files.get(name) ?? null,
     read: async file => file.text,
     process: async (file, fn) => { file.text = fn(file.text); },
@@ -38,41 +44,21 @@ function harness(home, vaultRoot, desktop = true, modern = true) {
     if (before !== null) files.set(name, new TFile(name, before));
     return { path: name, before, after };
   };
-  return { ...entry.exports, app, change, files };
+  return { ...entry.exports, app, change, files, plugin, data };
 }
 
-function deviceStore() {
-  const data = new Map();
-  const db = { close() {}, transaction() {
-    const tx = { objectStore() { return {
-      get(key) { return { result: data.get(key) }; },
-      put(value, key) { data.set(key, value); return { result: key }; },
-    }; } };
-    queueMicrotask(() => tx.oncomplete());
-    return tx;
-  }};
-  return { data, open() {
-    const req = { result: db };
-    queueMicrotask(() => req.onsuccess());
-    return req;
-  }};
-}
-
-test("desktop stores validated preimages outside the vault and restores the exact source bytes", async t => {
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "pensea-backup-test-"));
-  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
-  const vault = path.join(tmp, "vault");
-  await fs.mkdir(vault);
-  const h = harness(path.join(tmp, "home"), vault);
+test("plugin storage restores exact bytes, preserves settings, and protects newer edits", async () => {
+  const h = harness();
   const before = "手写说明\r\n初稿\r\n";
   const changes = [h.change("目录.md", before, "第二稿\n"), h.change("新页.md", null, "新建\n")];
-  let saved;
-  await h.applyWikiEdits(h.app, changes, undefined, async () => { saved = await h.saveOrganizationBackup(h.app, changes); });
-  assert.equal(path.relative(vault, saved).split(path.sep)[0], "..");
-  const stored = JSON.parse(await fs.readFile(saved, "utf8"));
-  assert.equal(stored.entries[0].original, before);
-  assert.deepEqual(await fs.readdir(vault), []);
-  const snapshot = await h.latestOrganizationBackup(h.app);
+  assert.equal(await h.latestOrganizationBackup(h.app, h.plugin), null);
+  await h.applyWikiEdits(h.app, changes, undefined, () => h.saveOrganizationBackup(h.app, h.plugin, changes));
+  assert.deepEqual(h.data.srsData, { card: 2 });
+  assert.deepEqual(h.data.llm, { model: "test" });
+  const snapshot = await h.latestOrganizationBackup(h.app, h.plugin);
+  assert.equal(snapshot.entries[0].suffix, 1);
+  assert.equal(snapshot.entries[0].original, before.slice(0, -1));
+  await assert.rejects(h.restoreOrganizationBackup(harness("other").app, snapshot), /其他笔记库/);
   h.files.get("目录.md").text = "整理后的编辑";
   await assert.rejects(h.restoreOrganizationBackup(h.app, snapshot), /新编辑/);
   assert.equal(h.files.get("新页.md").text, "新建\n");
@@ -83,19 +69,18 @@ test("desktop stores validated preimages outside the vault and restores the exac
   assert.equal(await h.restoreOrganizationBackup(h.app, snapshot), 0);
 });
 
-test("device recovery keeps just the latest compact patch and validates it before writing", async t => {
-  const idb = deviceStore();
-  const previous = global.window;
-  global.window = { indexedDB: idb };
-  t.after(() => { if (previous === undefined) delete global.window; else global.window = previous; });
-  const h = harness("", "device vault", false);
+test("only the latest compact diff survives a reload on either platform", async () => {
+  const h = harness();
   const tail = "\n同一篇手写笔记".repeat(200);
   for (const [from, to] of [["前", "中"], ["中", "后"]]) {
     const change = h.change("笔记.md", "开头" + from + tail, "开头" + to + tail);
-    await h.applyWikiEdits(h.app, [change], undefined, () => h.saveOrganizationBackup(h.app, [change]));
+    await h.applyWikiEdits(h.app, [change], undefined, () => h.saveOrganizationBackup(h.app, h.plugin, [change]));
   }
-  assert.equal(idb.data.size, 1);
-  const snapshot = await h.latestOrganizationBackup(h.app);
+  const reloaded = harness();
+  Object.assign(reloaded.data, JSON.parse(JSON.stringify(h.data)));
+  assert.deepEqual(Object.keys(h.data).sort(), ["llm", "srsData", "wikiRecovery"]);
+  assert.ok(!JSON.stringify(h.data).includes("同一篇手写笔记"));
+  const snapshot = await reloaded.latestOrganizationBackup(reloaded.app, reloaded.plugin);
   assert.equal(snapshot.entries[0].original, "中");
   await assert.rejects(h.restoreOrganizationBackup(h.app, { ...snapshot, entries: [
     { ...snapshot.entries[0], original: "损坏" },
@@ -105,7 +90,7 @@ test("device recovery keeps just the latest compact patch and validates it befor
 });
 
 test("backup failure writes nothing; a concurrent edit midway through a batch survives rollback", async () => {
-  const h = harness("", "copy");
+  const h = harness();
   const changes = [h.change("甲.md", "一", "二"), h.change("乙.md", "一", "二")];
   await assert.rejects(h.applyWikiEdits(h.app, changes, undefined, async () => { throw Error("disk full"); }), /disk full/);
   assert.equal(h.files.get("甲.md").text, "一");
@@ -120,7 +105,7 @@ test("backup failure writes nothing; a concurrent edit midway through a batch su
 });
 
 test("older Obsidian preserves a generated file throughout restore, including edits made during a deletion prompt", async () => {
-  const h = harness("", "old-version", true, false);
+  const h = harness("old-version", false);
   const item = h.change("整理建的索引.md", "# 自动索引", null);
   let prompted = 0;
   h.app.fileManager.promptForDeletion = async () => { prompted++; return true; };
@@ -141,4 +126,52 @@ test("older Obsidian preserves a generated file throughout restore, including ed
   h.files.delete(item.path);
   assert.equal(await h.restoreOrganizationBackup(h.app, snapshot), 1);
   assert.equal(h.files.get(old.path).text, old.after);
+});
+
+test("a rejected or unverifiable snapshot prevents any vault edit", async () => {
+  for (const broken of ["throw", "lost"]) {
+    const h = harness();
+    const changes = [h.change("甲.md", "正文", "更改")];
+    h.plugin.updatePluginData = async () => { if (broken === "throw") throw Error("quota"); };
+    await assert.rejects(h.applyWikiEdits(h.app, changes, undefined,
+      () => h.saveOrganizationBackup(h.app, h.plugin, changes)), /quota|校验失败/);
+    assert.equal(h.files.get("甲.md").text, "正文");
+  }
+});
+
+test("recovery refuses foreign, malformed and out-of-vault snapshots", async () => {
+  const h = harness();
+  const changes = [h.change("甲.md", "正文", "更改")];
+  await h.saveOrganizationBackup(h.app, h.plugin, changes);
+  const snapshot = await h.latestOrganizationBackup(h.app, h.plugin);
+  for (const invalid of [
+    { ...snapshot, vault: "another" },
+    { ...snapshot, entries: [{ ...snapshot.entries[0], path: "../甲.md" }] },
+    { ...snapshot, entries: [{ ...snapshot.entries[0], afterHash: "broken" }] },
+  ]) {
+    h.data.wikiRecovery = invalid;
+    await assert.rejects(h.latestOrganizationBackup(h.app, h.plugin), /快照/);
+  }
+});
+
+test("cancel during snapshot save preserves the previous undo point and unrelated data", async () => {
+  const h = harness();
+  const initial = [h.change("初.md", "A", "B")];
+  await h.applyWikiEdits(h.app, initial, undefined, () => h.saveOrganizationBackup(h.app, h.plugin, initial));
+  const original = structuredClone(h.data.wikiRecovery);
+  const changes = [h.change("新.md", "一", "二")];
+  let open = true;
+  await assert.rejects(h.applyWikiEdits(h.app, changes, () => {
+    if (!open) throw Error("已关闭");
+  }, async () => {
+    const undo = await h.saveOrganizationBackup(h.app, h.plugin, changes);
+    h.data.srsData.card++;
+    open = false;
+    return undo;
+  }), /已关闭/);
+  assert.deepEqual(h.data.wikiRecovery, original);
+  assert.equal(h.data.srsData.card, 3);
+  assert.equal(h.files.get("新.md").text, "一");
+  assert.equal(await h.restoreOrganizationBackup(h.app, h.data.wikiRecovery), 1);
+  assert.equal(h.files.get("初.md").text, "A");
 });

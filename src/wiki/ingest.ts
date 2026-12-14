@@ -171,7 +171,7 @@ async function processNote(app: App, settings: PenseaSettings, provider: LLMProv
   if (prior) {
     page = prior.file; pageBefore = prior.text;
     pageAfter = model ? await updateSummary(pageBefore, firstAuthoredParagraph(pageBefore), model.summary, confirm) : pageBefore;
-    pageAfter = updatePageSource(app, pageAfter, target);
+    pageAfter = updatePageSource(app, pageAfter, target, page);
     pageAfter = setWikiField(pageAfter, "pensea_source_hash", hash);
     if (mode === "inbox") pageAfter = setWikiField(pageAfter, "pensea_ingest_target", target);
     if (model && !fields.para_category) pageAfter = setWikiField(pageAfter, "para_category", category);
@@ -189,7 +189,7 @@ async function processNote(app: App, settings: PenseaSettings, provider: LLMProv
       "created_by: Pensea", "created: " + new Date().toISOString().slice(0, 10), "---", "", "# " + model.title, "", summary, "", "## 来源", "", link, ""].join("\n");
     await assertCurrent();
     page = await app.vault.create(path, pageBefore);
-    pageAfter = updatePageSource(app, pageBefore, target);
+    pageAfter = updatePageSource(app, pageBefore, target, page);
     boundPath = page.path;
   }
   // Indexing and edges are resumable from the persisted page even if its first backlink write fails.

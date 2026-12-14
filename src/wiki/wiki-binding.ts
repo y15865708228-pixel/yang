@@ -2,6 +2,8 @@ import { replaceSourceLinks } from "./markdown-sections";
 import { App, TFile } from "obsidian";
 import type { PenseaSettings } from "../types";
 import { relationValues } from "../init/note-properties";
+import { isGenericName } from "../editor/auto-title";
+import { evidenceBody, intersection, makeTopicPage, words, type TopicPage } from "./relations";
 import { isWikiContentPage } from "./wiki-path";
 import { isBacklinkPath, readWikiFields, setWikiField, sourceBacklink, wikiFieldTarget } from "./wiki-fields";
 
@@ -18,6 +20,18 @@ function rememberedPath(fields: Record<string, unknown>): string | undefined {
 function leafName(raw: string): string {
   const link = /^\[\[([^|\]]+)(?:\|[^\]]*)?\]\]$/.exec(raw.trim());
   return ((link?.[1] ?? raw).trim().split("/").pop() ?? "").replace(/\.md$/i, "");
+}
+
+/** A legacy path alone cannot identify a note after a move or a filename reuse. */
+export function matchedSource(page: TopicPage, source: string): boolean {
+  const body = evidenceBody(source).slice(0, 60000);
+  if (!page.summary.trim() || !body.trim()) return false;
+  const tokens = words(body);
+  const common = intersection(page.evidence, tokens);
+  const other = common.filter(w => !page.labels.has(w));
+  const coverage = common.length / Math.max(1, page.evidence.size);
+  return other.length >= 2 && ((common.length >= 4 && coverage >= 0.18) ||
+    (other.length >= 7 && coverage >= 0.14));
 }
 
 export async function findWikiBinding(app: App, settings: PenseaSettings, source: TFile, content: string, legacyKey: string) {
@@ -67,6 +81,13 @@ export async function findWikiBinding(app: App, settings: PenseaSettings, source
           }
         }
       }
+      const priorPage = fields.pensea_wiki_path;
+      const renamedPage = known && typeof priorPage === "string" && isBacklinkPath(priorPage) &&
+        !app.vault.getAbstractFileByPath(priorPage) && links.includes(sourceBacklink(app, priorPage));
+      if (!reverse && !renamedPage && fields.pensea_ingest !== legacyKey &&
+        (isGenericName(source.basename.normalize("NFKC").trim()) || !matchedSource(makeTopicPage(file, text, ""), content))) {
+        throw new Error("旧来源无法确认，请核对原笔记与 Wiki 的双链：" + file.basename);
+      }
       found.push({ file, text, fields });
     } else if (targets.includes(source)) {
       throw new Error("已有多来源 Wiki，请先核对：" + file.basename);
@@ -79,14 +100,24 @@ export async function findWikiBinding(app: App, settings: PenseaSettings, source
   return found.length ? found[0] : undefined;
 }
 
-export function updatePageSource(app: App, text: string, sourcePath: string) {
+export function syncSourceLinks(app: App, page: TFile, text: string, previous: Set<string>, link: string): string {
+  previous.add(sourceBacklink(app, page.path));
+  for (const name of [leafName(link), page.basename]) {
+    const short = "[[" + name + "]]";
+    const target = app.metadataCache?.getFirstLinkpathDest?.(name, page.path) ?? wikiFieldTarget(app, short, page.path);
+    if (target && (target === page || sourceBacklink(app, target.path) === link)) previous.add(short);
+  }
+  return replaceSourceLinks(text, previous, link);
+}
+
+export function updatePageSource(app: App, text: string, sourcePath: string, page: TFile) {
   const fields = readWikiFields(text);
   const values = relationValues(fields.source);
   const link = sourceBacklink(app, sourcePath);
   const oldPath = rememberedPath(fields);
   const previous = new Set(values.map(v => v.trim()));
   if (oldPath && isBacklinkPath(oldPath)) previous.add(sourceBacklink(app, oldPath));
-  let result = replaceSourceLinks(text, previous, link);
+  let result = syncSourceLinks(app, page, text, previous, link);
   result = setWikiField(result, "source", [link]);
   return setWikiField(result, "pensea_source_path", sourcePath);
 }

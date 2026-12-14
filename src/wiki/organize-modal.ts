@@ -51,6 +51,9 @@ export class WikiOrganizeModal extends Modal {
         ? "将更新 " + plan.edits.length + " 个文件，目录共 " + plan.categories + " 类。"
         : "目录与关联已是最新，无需写入。");
       root.createEl("p", { text: "新增双向关联 " + plan.relations + " 对 · 修复旧来源 " + plan.restoredSources + " 项 · 补齐来源链 " + (plan.repairedSources - plan.restoredSources) + " 项 · 待核对来源 " + plan.unresolvedSources + " 项" });
+      if (plan.edits.length) {
+        root.createEl("p", { text: "应用前会在插件数据中保存恢复快照，仅保留最近一次。同步插件设置时，快照也可能同步。" });
+      }
       if (plan.details.length) {
         const detail = root.createEl("details", { cls: "pw-wiki-preview-details" });
         detail.createEl("summary", { text: "查看改动与依据" });
@@ -65,7 +68,7 @@ export class WikiOrganizeModal extends Modal {
       const apply = buttons.createEl("button", { cls: "mod-cta", text: "应用整理" });
       apply.disabled = !plan.edits.length;
       apply.onclick = uiAction(() => this.apply(plan, revision));
-      const snapshot = await latestOrganizationBackup(this.app).catch((error: unknown) => {
+      const snapshot = await latestOrganizationBackup(this.app, this.plugin).catch((error: unknown) => {
         if (revision === this.revision) root.createEl("p", { text: "读取上次恢复记录失败：" + (error instanceof Error ? error.message : String(error)) });
         return null;
       });
@@ -91,20 +94,18 @@ export class WikiOrganizeModal extends Modal {
   private async apply(plan: WikiOrganizationPlan, revision: number) {
     if (this.applying || revision !== this.revision || !plan.edits.length) return;
     this.applying = true;
-    let location = "";
     const assertCurrent = () => {
       if (revision !== this.revision || this.plugin.settings.wikiPath !== plan.wikiPath) throw new Error("预览已关闭或 Wiki 目录已改变。");
       plan.assertCurrent();
     };
     try {
-      await applyWikiEdits(this.app, plan.edits, assertCurrent, async () => {
-        location = await saveOrganizationBackup(this.app, plan.edits);
-      });
+      await applyWikiEdits(this.app, plan.edits, assertCurrent,
+        () => saveOrganizationBackup(this.app, this.plugin, plan.edits));
       if (this.revision === revision) {
         ++this.revision;
         this.contentEl.empty();
         this.contentEl.createEl("p", { text: "已整理 " + plan.edits.length + " 个文件。" });
-        this.contentEl.createEl("p", { cls: "pw-wiki-preview-text", text: "恢复备份：" + location });
+        this.contentEl.createEl("p", { cls: "pw-wiki-preview-text", text: "已保存恢复快照。需要撤回时，请重新打开「整理」并选择「恢复上次整理」。" });
         this.contentEl.createEl("button", { text: "完成", cls: "mod-cta" }).onclick = () => this.close();
       }
     } finally { this.applying = false; }
